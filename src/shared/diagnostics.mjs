@@ -1,5 +1,12 @@
 /** Only structural connection diagnostics may leave the user's DSH. */
 export const DIAGNOSTICS_PROTOCOL = 'client_diagnostics_v1'
+export function releaseVersion(value) {
+  return typeof value === 'string' && value.length <= 64 && /^\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?$/.test(value) ? value : ''
+}
+export function dshHostKind(globals = globalThis) {
+  if (globals.location?.protocol === 'dsh-app:') return 'desktop'
+  return ['http:', 'https:'].includes(globals.location?.protocol) ? 'web' : 'unknown'
+}
 const operatingSystems = new Set(['windows', 'macos', 'linux', 'android', 'ios', 'chromeos', 'unknown'])
 export function operatingSystem(value) {
   return operatingSystems.has(value) ? value : 'unknown'
@@ -35,7 +42,8 @@ export function diagnosticPayload(value) {
   const out = { event: value.event }
   for (const key of ['client_os', 'host_os']) if (value[key] !== undefined) out[key] = operatingSystem(value[key])
   for (const key of ['event_id', 'client_trace_id', 'page_id']) if (typeof value[key] === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(value[key])) out[key] = value[key]
-  for (const key of ['plugin_version', 'host_version']) if (typeof value[key] === 'string' && /^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(value[key]) && value[key].length <= 64) out[key] = value[key]
+  for (const key of ['plugin_version', 'host_version', 'dsh_version']) if (releaseVersion(value[key])) out[key] = value[key]
+  if (['web', 'desktop', 'unknown'].includes(value.host_kind)) out.host_kind = value.host_kind
   for (const key of ['elapsed_ms', 'buffered_bytes', 'bytes', 'context_sample_rate', 'base_latency', 'status']) if (Number.isFinite(value[key]) && value[key] >= 0 && value[key] <= 1e12) out[key] = value[key]
   if (Number.isInteger(value.code) && value.code >= 1000 && value.code <= 4999) out.code = value.code
   // Never send arbitrary exception messages, stack traces, device labels or URLs.

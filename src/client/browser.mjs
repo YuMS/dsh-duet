@@ -1,29 +1,29 @@
-import { DuetState, PLUGIN_VERSION } from '../shared/state.mjs?v=0.3.4'
-import { DuetAudio, AUDIO_STOP_PROTOCOL } from './audio.mjs?v=0.3.4'
-import { HarnessRPCExecutor, rpcNavigationSession } from './rpc.mjs?v=0.3.4'
-import { composerAccess, observeComposer, focusedSession, openLocalSession } from './composer.mjs?v=0.3.4'
-import { startComposerBridge } from './composer-bridge.mjs?v=0.3.4'
-import { mountTutorial } from './tutorial.mjs?v=0.3.4'
+import { DuetState, PLUGIN_VERSION } from '../shared/state.mjs?v=0.3.5'
+import { DuetAudio, AUDIO_STOP_PROTOCOL } from './audio.mjs?v=0.3.5'
+import { HarnessRPCExecutor, rpcNavigationSession } from './rpc.mjs?v=0.3.5'
+import { composerAccess, observeComposer, focusedSession, openLocalSession } from './composer.mjs?v=0.3.5'
+import { startComposerBridge } from './composer-bridge.mjs?v=0.3.5'
+import { mountTutorial } from './tutorial.mjs?v=0.3.5'
 import { mountAvatarTasks } from './avatar-tasks.mjs'
-import { tutorialAdapter } from './tutorial-adapter.mjs?v=0.3.4'
-import { mountRating } from './feedback.mjs?v=0.3.4'
-import { createAudioUploadConsent } from './consent.mjs?v=0.3.4'
-import { bindDuetShortcuts } from './shortcuts.mjs?v=0.3.4'
-import { nativeInteractions } from './interactions.mjs?v=0.3.4'
-import { mountConnectionHint } from './connection-hint.mjs?v=0.3.4'
-import { mountControlsLayout } from './controls-layout.mjs?v=0.3.4'
-import { mountNotice } from './notice.mjs?v=0.3.4'
-import { browserSessionCatalog, sessionCreationPayload } from './workspaces.mjs?v=0.3.4'
+import { tutorialAdapter } from './tutorial-adapter.mjs?v=0.3.5'
+import { mountRating } from './feedback.mjs?v=0.3.5'
+import { createAudioUploadConsent } from './consent.mjs?v=0.3.5'
+import { bindDuetShortcuts } from './shortcuts.mjs?v=0.3.5'
+import { nativeInteractions } from './interactions.mjs?v=0.3.5'
+import { mountConnectionHint } from './connection-hint.mjs?v=0.3.5'
+import { mountControlsLayout } from './controls-layout.mjs?v=0.3.5'
+import { mountNotice } from './notice.mjs?v=0.3.5'
+import { browserSessionCatalog, sessionCreationPayload } from './workspaces.mjs?v=0.3.5'
 import { workModeOnboarding } from './work-mode.mjs'
 import { agentEntryNavigation } from './agent-entry.mjs'
 import { workModeIssue, noteTaskVisit } from '../shared/work-mode.mjs'
-import { voiceSocketUrl, bindSettingsLink } from './transport.mjs?v=0.3.4'
-import { identityFetch, identityVoiceProtocols } from './identity.mjs?v=0.3.4'
-import { sessionLabel } from '../shared/catalog.mjs?v=0.3.4'
-import { resultNotification } from '../shared/result-notification.mjs?v=0.3.4'
-import { HarnessSync } from './harness-sync.mjs?v=0.3.4'
-import { LocalSync } from './local-sync.mjs?v=0.3.4'
-import { diagnosticPayload, browserOperatingSystem } from '../shared/diagnostics.mjs?v=0.3.4'
+import { voiceSocketUrl, bindSettingsLink } from './transport.mjs?v=0.3.5'
+import { identityFetch, identityVoiceProtocols } from './identity.mjs?v=0.3.5'
+import { sessionLabel } from '../shared/catalog.mjs?v=0.3.5'
+import { resultNotification } from '../shared/result-notification.mjs?v=0.3.5'
+import { HarnessSync } from './harness-sync.mjs?v=0.3.5'
+import { LocalSync } from './local-sync.mjs?v=0.3.5'
+import { diagnosticPayload, browserOperatingSystem, dshHostKind } from '../shared/diagnostics.mjs?v=0.3.5'
 import { mountAvatar } from './avatar.mjs'
 import { mountAvatarSurfaces } from './avatar-surfaces.mjs'
 import { audioUnlockPanel } from '../shared/avatar-ui.mjs'
@@ -31,6 +31,7 @@ import { audioUnlockPanel } from '../shared/avatar-ui.mjs'
 export function mountDuet(ctx) {
   const pageId = crypto.randomUUID()
   const clientOs = browserOperatingSystem()
+  const hostKind = dshHostKind()
   const audio = new DuetAudio()
   const audioConsent = createAudioUploadConsent()
   let workModeChosen=false
@@ -52,7 +53,7 @@ export function mountDuet(ctx) {
     if (++diagnosticCount > 100 && !diagnosticPayload(data)) return
     const bounded = Object.fromEntries(Object.entries(data).map(([k, v]) => [k, typeof v === 'string' ? v.slice(0, 4000) : v]))
     const body = JSON.stringify({ client_trace_id: clientTraceId, plugin_version: PLUGIN_VERSION, page_id: pageId,
-      utc: new Date().toISOString(), visibility: document.visibilityState, ...bounded, client_os: clientOs })
+      utc: new Date().toISOString(), visibility: document.visibilityState, ...bounded, client_os: clientOs, host_kind: hostKind })
     if (body.length > 24000) return
     void identityFetch('/duplex-control/api/voice/diagnostic', { method: 'POST', credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json', 'X-Duplex-Settings': '1' }, body, keepalive: true }).catch(() => {})
@@ -100,7 +101,7 @@ export function mountDuet(ctx) {
     let firstInput = false
     const report = data => {
       const row = {...data, event_id:crypto.randomUUID(), client_trace_id:connectionTraceId,
-        page_id:pageId, plugin_version:PLUGIN_VERSION, client_os:clientOs, mode, elapsed_ms:Math.round(performance.now()-started), visibility:document.visibilityState}
+        page_id:pageId, plugin_version:PLUGIN_VERSION, client_os:clientOs, host_kind:hostKind, mode, elapsed_ms:Math.round(performance.now()-started), visibility:document.visibilityState}
       diagnostic(row)
       const payload = diagnosticPayload(row)
       if (payload && ws?.readyState === WebSocket.OPEN && !closed && ws.bufferedAmount < 100000) {
@@ -201,7 +202,7 @@ export function mountDuet(ctx) {
       connectionWorkMode=agentMode?'agent':'direct'
       if (mode === 'online' && !agentMode) stopBridge = startComposerBridge(ctx, connectionTraceId, fetch, localSync,
         (text,id)=>avatar?.inputWritten(text,id))
-      ws = new WebSocket(voiceSocketUrl({ mode, plugin_version: PLUGIN_VERSION, client_os: clientOs, client_trace_id: connectionTraceId, page_id: pageId }), identityVoiceProtocols())
+      ws = new WebSocket(voiceSocketUrl({ mode, plugin_version: PLUGIN_VERSION, client_os: clientOs, host_kind: hostKind, client_trace_id: connectionTraceId, page_id: pageId }), identityVoiceProtocols())
       ws.onopen = () => {
         report({ event: 'browser.connection_start', page_binding: 'connection_owner_v1' })
         send({ type: 'session.update', client: {audio_stop_protocol:AUDIO_STOP_PROTOCOL, audio_text_protocol:'audio_text_delta_v1'} })

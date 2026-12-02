@@ -72,10 +72,11 @@ const next = ws => once(ws, 'message').then(([raw]) => JSON.parse(raw))
 
 for(const mode of ['online','tts_only'])test(mode+' reports separate browser and host OS in the upstream handshake',async t=>{
   const f=await fixture(t)
-  const ws=f.connect(mode,'0.3.3',undefined,{client_os:'windows',host_os:'spoofed'})
+  const ws=f.connect(mode,'0.3.3',undefined,{client_os:'windows',host_os:'spoofed',host_kind:'desktop'})
   await once(ws,'open')
   const ready=next(ws);ws.send(JSON.stringify({type:'session.update'}));await ready
   assert.equal(f.messages[0].client.client_os,'windows')
+  assert.equal(f.messages[0].client.host_kind,'desktop')
   assert.equal(f.messages[0].client.host_os,({win32:'windows',darwin:'macos',linux:'linux',android:'android'})[process.platform] || 'unknown')
   ws.close();await once(ws,'close')
 })
@@ -407,7 +408,7 @@ test('tts_only freezes wire mode, buffers state without inference, forwards only
   assert.deepEqual(client, { name: 'dsh-duet', version: '0.1.0', protocol_major: 1,
     metadata_version:'duet_session_v1',mode:'tts_only',diagnostics_protocol:'client_diagnostics_v1',work_mode:'direct',work_protocol:'harness_direct_v1',
     host_version: PLUGIN_VERSION, page_binding: 'connection_owner_v1', client_trace_id: client.client_trace_id, page_id: '',
-    client_os:'unknown',host_os:({win32:'windows',darwin:'macos',linux:'linux',android:'android'})[process.platform] || 'unknown' })
+    client_os:'unknown',host_kind:'unknown',host_os:({win32:'windows',darwin:'macos',linux:'linux',android:'android'})[process.platform] || 'unknown' })
   assert.match(client.client_trace_id,/^[a-f0-9-]{36}$/)
   ws.send(JSON.stringify({ type: 'harness.state', state: { focused_session_id: 's1' } }))
   const done = next(ws)

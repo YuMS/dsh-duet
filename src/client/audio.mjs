@@ -1,4 +1,4 @@
-import { microphoneConstraints } from './microphone.mjs?v=0.3.4'
+import { microphoneConstraints } from './microphone.mjs?v=0.3.5'
 import { captionCue, captionAt, AudioCaptionTimeline } from '../shared/avatar.mjs'
 
 export const AUDIO_STOP_PROTOCOL = 'audio_stop_candidates_v1'
