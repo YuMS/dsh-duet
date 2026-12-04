@@ -9,6 +9,7 @@ mod assets;
 mod owner_window;
 mod fullscreen;
 mod process_tree;
+mod windows_window;
 use hit_mask::HitMask;
 #[cfg(target_os = "macos")]
 extern "C" {
@@ -69,7 +70,11 @@ fn drag_avatar(window: tauri::WebviewWindow) -> Result<(), String> {
         if unsafe { duet_begin_window_drag(pointer) } == 1 { Ok(()) }
         else { Err("Unable to start avatar drag".into()) }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        windows_window::begin_drag(window)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     window.start_dragging().map_err(|e| e.to_string())
 }
 fn resize_avatar(window: &tauri::WebviewWindow, size: &str, initial: bool, panel: bool) -> Result<serde_json::Value, String> {
@@ -92,7 +97,7 @@ fn resize_avatar(window: &tauri::WebviewWindow, size: &str, initial: bool, panel
         let dim=window.inner_size().map_err(|e|e.to_string())?;
         Some([pos.x,pos.y,dim.width as i32,dim.height as i32])
     };
-    let p=if cfg!(target_os="macos") && panel { layout::fit_character(size,dpr,area,previous)? }
+    let p=if cfg!(any(target_os="macos", target_os="windows")) && panel { layout::fit_character(size,dpr,area,previous)? }
         else { layout::fit_panel(size,dpr,area,previous,panel)? };
     window.set_size(tauri::PhysicalSize::new(p.width,p.height)).map_err(|e|e.to_string())?;
     window.set_position(tauri::PhysicalPosition::new(p.x,p.y)).map_err(|e|e.to_string())?;
@@ -164,6 +169,8 @@ fn main() {
             if unsafe { duet_install_window_geometry(win.ns_window()?) } != 1 {
                 return Err(std::io::Error::other("Unable to configure avatar placement").into());
             }
+            #[cfg(target_os = "windows")]
+            windows_window::install(&win).map_err(std::io::Error::other)?;
             // Restore once with the final carrier dimensions, not a short temporary
             // window whose work-area clamp destroys a saved upper-screen position.
             resize_avatar(&win,&size,true,true).map_err(std::io::Error::other)?;
@@ -229,6 +236,8 @@ fn main() {
                         let _=win.emit("avatar-pointer",serde_json::json!({"x":if inside{x}else{-1.0},"y":if inside{y}else{-1.0},"overAvatar":over_avatar}));
                         ignore_cursor
                     } else { false };
+                    #[cfg(target_os = "windows")]
+                    let target = if windows_window::is_dragging() { false } else { target };
                     if target!=ignored && win.set_ignore_cursor_events(target).is_ok() { ignored=target; }
                 }
             });

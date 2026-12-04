@@ -1,9 +1,9 @@
 // Fixed-width transparent carrier: captions and controls do not shrink with the avatar.
 pub const WIDTH: f64 = 280.0;
 pub const CHARACTER_TOP: f64 = 420.0;
-pub const MAC_BOTTOM_SPACE: f64 = 420.0;
+pub const BOTTOM_SPACE: f64 = 420.0;
 pub fn bottom_padding(panel: bool) -> f64 {
-    70.0 + if cfg!(target_os="macos") && panel { MAC_BOTTOM_SPACE } else { 0.0 }
+    70.0 + if cfg!(any(target_os="macos", target_os="windows")) && panel { BOTTOM_SPACE } else { 0.0 }
 }
 pub fn height(scale: f64) -> f64 { 210.0 + 280.0 * scale }
 pub fn scale(size: &str) -> Result<f64, String> {
@@ -11,7 +11,7 @@ pub fn scale(size: &str) -> Result<f64, String> {
         _ => Err("Invalid avatar size".into()) }
 }
 pub struct Layout { pub x: i32, pub y: i32, pub width: u32, pub height: u32, pub scale: f64, pub fit: f64 }
-// macOS permits transparent padding outside the display. Constrain the visible
+// macOS and Windows permit transparent padding outside the display. Constrain the visible
 // character and toolbar instead, otherwise the 420px header consumes half a screen.
 pub fn fit_character(size: &str, dpr: f64, area: [i32;4], previous: Option<[i32;4]>) -> Result<Layout,String> {
     if !dpr.is_finite() || dpr<=0.0 || area[2]<=0 || area[3]<=0 { return Err("Invalid display geometry".into()); }
@@ -22,7 +22,7 @@ pub fn fit_character(size: &str, dpr: f64, area: [i32;4], previous: Option<[i32;
     let w=(380.0*unit).round().max(1.0) as u32;
     // Permanently reserve space below as well as above. A panel can flip below
     // a character at the screen top without resizing or moving its window.
-    let h=((height(s)+280.0+MAC_BOTTOM_SPACE)*unit).round().max(1.0) as u32;
+    let h=((height(s)+280.0+BOTTOM_SPACE)*unit).round().max(1.0) as u32;
     let right=area[0] as f64+area[2] as f64;
     let bottom=area[1] as f64+area[3] as f64;
     let (x,y)=previous.map(|p|(p[0] as f64+p[2] as f64-w as f64,p[1] as f64+p[3] as f64-h as f64))
@@ -69,6 +69,18 @@ pub fn fit_panel(size: &str, dpr: f64, area: [i32; 4], previous: Option<[i32; 4]
         assert_eq!(a.y,-650);
         let b=fit_character("small",2.0,[0,50,2880,1750],Some([a.x,a.y,a.width as i32,a.height as i32])).unwrap();
         assert_eq!(a.y+a.height as i32,b.y+b.height as i32);
+    }
+    #[test] fn windows_dpi_scales_allow_upper_screen_placement() {
+        let area=[0,0,1920,1032];
+        for dpr in [1.0,1.25,1.5,2.0] {
+            for size in ["small","medium","large"] {
+                let p=fit_character(size,dpr,area,Some([200,-5000,380,770])).unwrap();
+                let expected_y=-(CHARACTER_TOP*p.fit*dpr).round() as i32;
+                assert!((p.y-expected_y).abs()<=1, "dpr={dpr} size={size} y={} expected={expected_y}", p.y);
+                let restored=fit_character(size,dpr,area,Some([p.x,p.y,p.width as i32,p.height as i32])).unwrap();
+                assert_eq!((p.x,p.y),(restored.x,restored.y));
+            }
+        }
     }
     #[test] fn three_sizes_retina_and_negative_monitor_origin() {
         for (name,s) in [("large",1.0),("medium",0.75),("small",0.5)] {

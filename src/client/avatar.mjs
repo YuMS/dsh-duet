@@ -112,7 +112,7 @@ export function mountAvatar({controls, audio, state, notice, requestMode, onSurf
       viewport.oncontextmenu=e=>menu.open(e)
       viewport.onkeydown=e=>{if(e.key==='ContextMenu'||e.key==='F10'&&e.shiftKey)menu.open(e)}
       if(localState)menu.update(localState)
-      renderer=mountAvatarRenderer(viewport,{modelURL:'/duet/avatar/character.glb?v=4d39cf66',onReady:()=>{if(!dead&&ticket===epoch&&root){root.dataset.ready='true';activity.start('web')}},onError:()=>{activity.stop('unavailable');publishPresentation('unavailable');notice('3D 形象暂不可用，可在设置中关闭。')}})
+      renderer=mountAvatarRenderer(viewport,{modelURL:`/duet/avatar/character.glb?v=${PLUGIN_VERSION}`,onReady:()=>{if(!dead&&ticket===epoch&&root){root.dataset.ready='true';activity.start('web')}},onError:()=>{activity.stop('unavailable');publishPresentation('unavailable');notice('3D 形象暂不可用，可在设置中关闭。')}})
     }catch{root?.remove();root=null;publishPresentation('unavailable');notice('3D 形象暂不可用，语音功能不受影响。')}
     finally{if(ticket===epoch)loading=false}
   }
@@ -176,7 +176,7 @@ export function mountAvatar({controls, audio, state, notice, requestMode, onSurf
     reconnect=()=>{if(!ws)connect();else send({type:'alive'})}
     if(forceWebOnly||prefs.webOnly){reconnect=null;publishPresentation('web');void web(ticket)}
     else{publishPresentation('connecting');connect()}
-    let lastPing=0,lastFrame=0
+    let lastPing=0,lastFrame=0,lastWebPlaceKey=''
     timer=setInterval(()=>{
       if(dead||ticket!==epoch)return
       const now=Date.now()
@@ -187,8 +187,12 @@ export function mountAvatar({controls, audio, state, notice, requestMode, onSurf
       const value=frame(),summary=JSON.stringify(value)
       if(renderer){
         renderer.update(value)
+        const captionChanged=caption.textContent!==value.text||caption.hidden===Boolean(value.text)
         if(caption.textContent!==value.text)caption.textContent=value.text
-        caption.hidden=!value.text;root.querySelector('[data-duet-caption-tail]').hidden=!value.text;place()
+        caption.hidden=!value.text;root.querySelector('[data-duet-caption-tail]').hidden=!value.text
+        const c=controls(),r=c?.getBoundingClientRect()
+        const placeKey=`${c?.dataset.compact||''}|${r?`${Math.round(r.left)},${Math.round(r.top)},${Math.round(r.width)}`:''}|${innerWidth}x${innerHeight}|${prefs.size}|${taskCards}`
+        if(captionChanged||placeKey!==lastWebPlaceKey){lastWebPlaceKey=placeKey;place()}
       }
       // Active speech at 20 Hz; idle state at 1 Hz. No PCM or microphone data.
       if(native&&(summary!==lastState||now-lastFrame>=1000)){send(value);lastState=summary;lastFrame=now}

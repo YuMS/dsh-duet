@@ -9,10 +9,10 @@ import {avatarGeometry} from '../shared/avatar-activity.mjs'
 const config=window.__DUET_AVATAR__,invoke=(name,args)=>window.__TAURI__.core.invoke(name,args)
 if(!config || !/^ws:\/\/127\.0\.0\.1:\d+\/?$/.test(config.url) || !/^[a-f0-9]{64}$/.test(config.token))throw Error('companion must be started by duet')
 const $=id=>document.getElementById(id),socket=new WebSocket(config.url,[`duet-avatar-${config.token}`])
-let ready=false,failed=false,closed=false,last=Date.now(),model,inputTimer,maskPending=null,maskAgain=false,sizePending=null,appliedSize=null
+let ready=false,failed=false,closed=false,last=Date.now(),model,inputTimer,maskPending=null,maskAgain=false,maskAgainAlpha=false,sizePending=null,appliedSize=null,gpuRecoveryTimer=null
 let desiredSize=avatarSize(config.size)
 let desiredPanel=false, surfaceSide=null,menu,bubbleSize='medium',lastNotice
-let frame={mode:'off',ready:false,rms:0,viseme:'A',text:'',utterance:''},input=null,alphaMask=[],pointerUnlisten,viewportUnlisten
+let frame={mode:'off',ready:false,rms:0,viseme:'A',text:'',utterance:''},input=null,alphaMask=[],maskVersion=0,lastMaskKey='',lastAvatarSize='',pointerUnlisten,viewportUnlisten
 let visibleViewport=null
 let geometryBusy=false,lastGeometry=''
 async function reportGeometry(){
@@ -97,7 +97,7 @@ const caption=()=>{
   const changed=$('bubble').hidden===Boolean(text)||$('text').textContent!==text
   $('bubble').hidden=!text;$('bubble').dataset.input=String(Boolean(input));$('keyboard').toggleAttribute('hidden',!input)
   if($('text').textContent!==text)$('text').textContent=text
-  if(changed)positionSurface()
+  if(changed){positionSurface();void refreshMask()}
 }
 const clearInput=()=>{clearTimeout(inputTimer);input=null;caption()}
 const controls=()=>{
@@ -113,12 +113,13 @@ const controls=()=>{
   if($('status').textContent!==status)$('status').textContent=status
 }
 const close=()=>{
-  if(closed)return;closed=true;menu.dispose();confirmation.dispose();toolbar.dispose();pointerUnlisten?.();viewportUnlisten?.();clearInterval(timer);clearInterval(maskTimer);clearTimeout(inputTimer)
+  if(closed)return;closed=true;menu.dispose();confirmation.dispose();toolbar.dispose();pointerUnlisten?.();viewportUnlisten?.();clearInterval(timer);clearTimeout(inputTimer);clearTimeout(gpuRecoveryTimer);gpuRecoveryTimer=null
   model?.update({...frame,rms:0,text:''});model?.dispose();socket.close()
   void invoke('hide_avatar').catch(()=>{})
 }
 let nativeVisibility
 const notifyReady=()=>{if(failed)send({type:'failed'});else if(ready)send({type:'ready',protocol:AVATAR_UI_PROTOCOL,...(typeof nativeVisibility?.visible==='boolean'?{window_visible:nativeVisibility.visible,fullscreen_suppressed:nativeVisibility.fullscreen_suppressed===true}:{})})}
+const scheduleGpuRecovery=()=>{if(closed||gpuRecoveryTimer)return;gpuRecoveryTimer=setTimeout(()=>{gpuRecoveryTimer=null;if(!closed)send({type:'gpu_recovery'})},8000)}
 // Serialize native resize and hit-mask updates, including rapid preference changes.
 // The owning page persists the preference; this window never opens a second store.
 const requestSize=size=>{
@@ -136,13 +137,17 @@ const requestSize=size=>{
       sizeButton($('size'),target);appliedSize=target
       toolbar.refresh();positionSurface()
     }
-  })().catch(()=>{failed=true;send({type:'failed'});close()}).finally(()=>{sizePending=null})
+  })().catch(()=>{failed=true;send({type:'failed'});close()}).finally(()=>{sizePending=null;if(!closed&&ready){lastMaskKey='';void refreshMask(true)}})
   return sizePending
 }
 try{model=mountAvatarRenderer($('avatar'),{modelURL:'./character.glb',onReady(){
-  void Promise.all([pointerReady,requestSize(desiredSize)]).then(async()=>{if(closed||failed)return;nativeVisibility=await invoke('show_avatar');if(closed)return;ready=true;await refreshMask();if(closed)return;notifyReady()})
+  void Promise.all([pointerReady,requestSize(desiredSize)]).then(async()=>{if(closed||failed)return;nativeVisibility=await invoke('show_avatar');if(closed)return;ready=true;lastMaskKey='';await refreshMask(true);if(closed)return;notifyReady()})
     .catch(()=>{failed=true;send({type:'failed'});close()})
-},onError(){failed=true;notifyReady()}})}catch{failed=true}
+},onError(){failed=true;notifyReady()},onContextLost(){scheduleGpuRecovery()},onContextRestored({degradedFromHardware}={}){
+  clearTimeout(gpuRecoveryTimer);gpuRecoveryTimer=null
+  if(degradedFromHardware)scheduleGpuRecovery()
+  lastMaskKey='';void refreshMask(true)
+}})}catch{failed=true}
 socket.onopen=notifyReady
 const liveness=new AvatarHeartbeat(1000)
 socket.onmessage=e=>{
@@ -158,7 +163,9 @@ socket.onmessage=e=>{
     }else if(message.type==='clear_input_effect'){clearInput()}
     else if(message.type==='surface'){surface.update(message);last=Date.now()}
     else if(message.type==='local_state'){
+      const prevBubble=bubbleSize
       menu.update(message);bubbleSize=message.bubble;positionSurface();last=Date.now()
+      if(bubbleSize!==prevBubble&&!$('bubble').hidden)void refreshMask()
       if(message.toast&&message.toast!==lastNotice&&frame.mode==='off'&&message.items.find(i=>i.id===message.toast)?.status==='completed')
         model?.update({...frame,text:'完成了',utterance:'notice-'+message.toast})
       lastNotice=message.toast
@@ -177,21 +184,34 @@ const timer=setInterval(()=>{
   void reportGeometry()
 },1000)
 const rect=node=>{const r=node.getBoundingClientRect();return[r.x,r.y,r.width,r.height]}
-function refreshMask(){
+function refreshMask(recomputeAlpha=false){
   if(!ready||sizePending||closed||document.hidden)return
-  if(maskPending){maskAgain=true;return maskPending}
+  if(maskPending){maskAgain=true;if(recomputeAlpha)maskAgainAlpha=true;return maskPending}
+  let nextAlpha=recomputeAlpha
   maskPending=(async()=>{
     do{
       maskAgain=false
+      const wantAlpha=nextAlpha;nextAlpha=false
       if(closed||sizePending||document.hidden)break
+      const avatarRect=rect($('avatar'))
+      const sizeKey=`${avatarRect[2]}x${avatarRect[3]}`
+      const needAlpha=wantAlpha||alphaMask.length!==48*64||(avatarRect[2]>0&&avatarRect[3]>0&&sizeKey!==lastAvatarSize)
+      if(needAlpha){
+        alphaMask=model.hitMask();maskVersion++
+        if(avatarRect[2]>0&&avatarRect[3]>0)lastAvatarSize=sizeKey
+      }
       const regions=confirmation.element?[rect(confirmation.element)]:menu.active?[[0,0,innerWidth,innerHeight]]:[...toolbar.regions(),...($('bubble').hidden?[]:[rect($('bubble'))]),...($('surface').hidden?[]:[rect($('surface'))]),...menu.regions()]
-      alphaMask=model.hitMask()
-      await invoke('avatar_hit_mask',{mask:alphaMask,avatar:rect($('avatar')),regions})
+      const key=JSON.stringify([maskVersion,avatarRect,regions])
+      if(key!==lastMaskKey){
+        lastMaskKey=key
+        await invoke('avatar_hit_mask',{mask:alphaMask,avatar:avatarRect,regions})
+      }
+      if(maskAgain){nextAlpha=maskAgainAlpha;maskAgainAlpha=false}
     }while(maskAgain)
   })().catch(()=>{}).finally(()=>{maskPending=null})
   return maskPending
 }
-const maskTimer=setInterval(()=>{if(!maskPending)void refreshMask()},350)
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)void refreshMask()})
 for(const b of document.querySelectorAll('[data-mode]')){
   const ring=document.createElement('span');ring.dataset.connectingRing='';ring.hidden=true
   ring.innerHTML='<svg viewBox="0 0 30 30" preserveAspectRatio="none" aria-hidden="true"><rect x="1" y="1" width="28" height="28" rx="7" pathLength="100"/></svg>';b.append(ring)
@@ -208,5 +228,9 @@ $('avatar').onpointermove=e=>{
   if(down&&!menu.active&&e.buttons===1&&Math.hypot(e.clientX-down.x,e.clientY-down.y)>4){down=null;void invoke('drag_avatar').catch(()=>{})}
 }
 window.addEventListener('pointerup',()=>{down=null});window.addEventListener('blur',()=>{down=null})
-window.addEventListener('resize',()=>{positionSurface();void refreshMask()})
+window.addEventListener('resize',()=>{
+  positionSurface()
+  const r=rect($('avatar')),sizeChanged=r[2]>0&&r[3]>0&&`${r[2]}x${r[3]}`!==lastAvatarSize
+  void refreshMask(sizeChanged)
+})
 window.addEventListener('pagehide',close,{once:true})

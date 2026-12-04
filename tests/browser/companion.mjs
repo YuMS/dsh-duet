@@ -142,7 +142,7 @@ try{
   await page.locator('#close').evaluate(el=>el.blur());await page.mouse.move(1,1)
   await page.evaluate(()=>nativeListeners['avatar-pointer']({payload:{x:1,y:1,overAvatar:false}}))
   await page.waitForFunction(()=>document.querySelector('#tools').dataset.interactive==='false')
-  assert.equal(await page.locator('#tools').evaluate(el=>getComputedStyle(el).opacity),'0')
+  await page.waitForFunction(()=>getComputedStyle(document.querySelector('#tools')).opacity==='0')
   await page.waitForFunction(()=>calls.filter(c=>c.name==='avatar_hit_mask').at(-1)?.args.regions.length===1)
   await page.screenshot({path:fileURLToPath(new URL(`../../artifacts/avatar/desktop-r4-${size}.png`,import.meta.url))})
   if(size==='small'){
