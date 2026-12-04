@@ -17,6 +17,7 @@ mod imp {
         Arc,
     };
     use std::time::Duration;
+    use tauri::Manager;
 
     type Handle = *mut c_void;
 

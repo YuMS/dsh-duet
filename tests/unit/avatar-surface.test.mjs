@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {mkdtemp,cp,writeFile,rm,symlink,realpath,mkdir} from 'node:fs/promises'
+import {realpathSync} from 'node:fs'
+import {mkdtemp,cp,writeFile,rm,symlink,mkdir} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {avatarSurface,avatarSurfaceAction} from '../../src/shared/avatar-surface.mjs'
@@ -23,7 +24,7 @@ test('external desktop assets reject damage, incompatible protocol and path esca
  const dir=await mkdtemp(join(tmpdir(),'duet-assets-'))
  try{
   await cp(desktopAssetsPath,join(dir,'ui'),{recursive:true})
-  assert.equal(verifyDesktopAssets(join(dir,'ui')),await realpath(join(dir,'ui')))
+  assert.equal(verifyDesktopAssets(join(dir,'ui')),realpathSync(join(dir,'ui')))
   await writeFile(join(dir,'ui/companion.mjs'),'damaged')
   assert.throws(()=>verifyDesktopAssets(join(dir,'ui')),/damaged/)
   await cp(desktopAssetsPath,join(dir,'ui'),{recursive:true})
