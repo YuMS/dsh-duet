@@ -178,19 +178,24 @@ test('optimizeAvatarGlb optimizes real cached character.glb deterministically wi
   const first = optimizeAvatarGlb(raw)
   const second = optimizeAvatarGlb(raw)
   assert.equal(sha(first.glb), sha(second.glb), 'optimizer output must be deterministic')
-  assert.ok(first.stats.outputBytes < 3.5 * 1024 * 1024, `GLB too large: ${first.stats.outputBytes}`)
+  assert.ok(first.stats.outputBytes < 5.5 * 1024 * 1024, `GLB too large: ${first.stats.outputBytes}`)
   assert.ok(first.stats.outputTris < 140000, `too many tris: ${first.stats.outputTris}`)
-  assert.ok(first.stats.outputMeshes <= 15, `too many draw calls: ${first.stats.outputMeshes}`)
+  assert.ok(first.stats.outputMeshes <= 18, `too many draw calls: ${first.stats.outputMeshes}`)
   const meta = parseGlbJson(first.glb)
   assert.equal(meta.animations, undefined)
   const nodeNames = new Set(meta.nodes.map(n => n.name))
-  for (const required of ['V1_NeckHead', 'RIG | 颈部转动支点', 'Flow L 0', 'Flow C 0', 'Flow R 0']) {
-    assert.ok(nodeNames.has(required), `missing rig node: ${required}`)
+  for (const required of ['V1_NeckHead', 'RIG | 颈部转动支点', 'Flow L 0', 'Flow C 0', 'Flow R 0', 'Expression | brow 1', 'Expression | brow -1', 'Teardrop earring', 'Teardrop earring.001']) {
+    assert.ok(nodeNames.has(required), `missing rig/expression node: ${required}`)
   }
   const eyes = meta.nodes.filter(n => n.name?.startsWith('Eye |'))
   assert.equal(eyes.length, 2, 'must preserve 2 separate eye meshes')
   for (const eye of eyes) {
-    assert.deepEqual(meta.meshes[eye.mesh].extras?.targetNames, ['Gaze slightly right', 'V1_Blink'])
+    assert.deepEqual(meta.meshes[eye.mesh].extras?.targetNames, ['Gaze slightly right', 'Softer eye opening', 'V1_Blink', 'Eye_Happy', 'Eye_Wide', 'Eye_Gaze_Left', 'Eye_Gaze_Up', 'Eye_Gaze_Down'])
+  }
+  const brows = meta.nodes.filter(n => n.name?.startsWith('Expression | brow'))
+  assert.equal(brows.length, 2, 'must preserve 2 separate brow meshes')
+  for (const brow of brows) {
+    assert.deepEqual(meta.meshes[brow.mesh].extras?.targetNames, ['Brow_Up', 'Brow_Down', 'Brow_Worried', 'Brow_Arch'])
   }
   const fringe = meta.nodes.find(n => n.name?.startsWith('Hair V7'))
   assert.ok(fringe, 'must preserve Hair V7 fringe')
@@ -198,7 +203,7 @@ test('optimizeAvatarGlb optimizes real cached character.glb deterministically wi
   const mouths = meta.nodes.filter(n => n.name?.startsWith('Mouth |'))
   assert.ok(mouths.length >= 1)
   for (const m of mouths) {
-    assert.deepEqual(meta.meshes[m.mesh].extras?.targetNames, ['Smile', 'A', 'I', 'U', 'E', 'O'])
+    assert.deepEqual(meta.meshes[m.mesh].extras?.targetNames, ['Open', 'Smile', 'A', 'I', 'U', 'E', 'O', 'Mouth_Happy_Open', 'Mouth_Surprised_O', 'Mouth_Pout'])
   }
   for (const m of meta.meshes) {
     for (const p of m.primitives) {

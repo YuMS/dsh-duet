@@ -106,6 +106,16 @@ export function saveAvatarPreferences(value, storage = globalThis.localStorage) 
 }
 export function expressionFor(text, random = Math.random) {
   if (/(哈哈|呵呵|笑死|好笑|开心)/u.test(text)) return 'laugh'
+  if (/(嘿嘿|搞定|交给我|眨眼|小意思)/u.test(text)) return 'wink'
+  if (/(哇|竟然|居然|天呐|天哪|真的吗|太意外|惊讶)/u.test(text)) return 'surprised'
+  if (/(让我想想|思考一下|分析一下|稍等|我想想)/u.test(text)) return 'thinking'
+  if (/(为什么|怎么回事|好奇|什么意思|怎么会)/u.test(text)) return 'curious'
+  if (/(过奖|夸奖|害羞|谢谢夸奖|哪里哪里)/u.test(text)) return 'shy'
+  if (/(抱歉|对不起|不好意思|出错了)/u.test(text)) return 'apologize'
+  if (/(你好|早安|早上好|晚安|欢迎|再见|拜拜)/u.test(text)) return 'greet_bow'
+  if (/(太棒了|太好了|成功了|完美|厉害了)/u.test(text)) return 'excited'
+  if (/(当然|轻松|小菜一碟|不在话下|没压力)/u.test(text)) return 'proud'
+  if (/(哼|讨厌|别闹|委屈)/u.test(text)) return 'pout'
   if (/(不行|不是|不能|不要|不对|不可以|没有|拒绝|^不[，。！!\s]*$)/u.test(text)) return 'shake'
   if (/(好的|好嘞|收到|可以|明白|没问题|对的|是的|完成了|^好[，。！!\s]*$)/u.test(text)) return 'nod'
   return ['glance_left', 'glance_right', 'tilt'][Math.min(2, Math.floor(random() * 3))]

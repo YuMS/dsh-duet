@@ -324,14 +324,155 @@ function keptMorphIndices(nodeName, targetNames, defaultWeights) {
     return allZero ? [] : targetNames.map((_, i) => i)
   }
   if (nodeName?.startsWith('Eye |')) {
-    const keep = new Set(['Gaze slightly right', 'V1_Blink'])
+    const keep = new Set(['Gaze slightly right', 'Softer eye opening', 'V1_Blink'])
     return targetNames.map((n, i) => keep.has(n) ? i : -1).filter(i => i >= 0)
   }
   if (nodeName?.startsWith('Mouth |')) {
-    const keep = new Set(['Smile', 'A', 'I', 'U', 'E', 'O'])
+    const keep = new Set(['Open', 'Smile', 'A', 'I', 'U', 'E', 'O'])
     return targetNames.map((n, i) => keep.has(n) ? i : -1).filter(i => i >= 0)
   }
   return targetNames.map((_, i) => i)
+}
+
+function appendFrontExpressionMorphs(nodeName, prim) {
+  if (!nodeName || !prim?.pos?.length) return prim
+  const pos = prim.pos
+  const nVerts = pos.length / 3
+  const targets = prim.targets ? [...prim.targets] : []
+  const targetNames = prim.targetNames ? [...prim.targetNames] : []
+  const defaultWeights = prim.defaultWeights ? [...prim.defaultWeights] : targets.map(() => 0)
+
+  const addTarget = (name, arr) => {
+    if (targetNames.includes(name)) return
+    targets.push(arr)
+    targetNames.push(name)
+    defaultWeights.push(0)
+  }
+
+  if (nodeName.startsWith('Expression | brow')) {
+    let minAbsX = Infinity, maxAbsX = -Infinity, sumX = 0
+    for (let i = 0; i < nVerts; i++) {
+      const x = pos[i * 3]
+      sumX += x
+      const ax = Math.abs(x)
+      if (ax < minAbsX) minAbsX = ax
+      if (ax > maxAbsX) maxAbsX = ax
+    }
+    const span = Math.max(1e-5, maxAbsX - minAbsX)
+    const signX = sumX >= 0 ? 1 : -1
+    const up = new Float32Array(nVerts * 3)
+    const down = new Float32Array(nVerts * 3)
+    const worried = new Float32Array(nVerts * 3)
+    const arch = new Float32Array(nVerts * 3)
+    for (let i = 0; i < nVerts; i++) {
+      const o = i * 3
+      const u = (Math.abs(pos[o]) - minAbsX) / span // 0 = inner, 1 = outer
+      up[o + 1] = 0.038 * (0.85 + 0.35 * Math.sin(Math.PI * u))
+      up[o + 2] = 0.004
+      down[o] = -signX * 0.012 * (1 - u)
+      down[o + 1] = -0.032 * (1 - 0.65 * u)
+      down[o + 2] = 0.003
+      worried[o] = -signX * 0.008 * (1 - u)
+      worried[o + 1] = 0.026 * (1 - u) - 0.024 * u
+      worried[o + 2] = 0.002
+      arch[o] = signX * 0.005 * u
+      arch[o + 1] = 0.044 * Math.sin(Math.PI * Math.min(1, u * 0.95 + 0.05))
+      arch[o + 2] = 0.004
+    }
+    addTarget('Brow_Up', up)
+    addTarget('Brow_Down', down)
+    addTarget('Brow_Worried', worried)
+    addTarget('Brow_Arch', arch)
+  } else if (nodeName.startsWith('Eye |')) {
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity
+    for (let i = 0; i < nVerts; i++) {
+      const x = pos[i * 3], y = pos[i * 3 + 1]
+      if (x < minX) minX = x; if (x > maxX) maxX = x
+      if (y < minY) minY = y; if (y > maxY) maxY = y
+    }
+    const cx = 0.5 * (minX + maxX), cy = 0.5 * (minY + maxY)
+    const rx = Math.max(1e-5, 0.5 * (maxX - minX)), ry = Math.max(1e-5, 0.5 * (maxY - minY))
+    const happy = new Float32Array(nVerts * 3)
+    const wide = new Float32Array(nVerts * 3)
+    const gazeUp = new Float32Array(nVerts * 3)
+    const gazeDown = new Float32Array(nVerts * 3)
+    for (let i = 0; i < nVerts; i++) {
+      const o = i * 3
+      const nx = (pos[o] - cx) / rx
+      const ny = (pos[o + 1] - cy) / ry
+      const arch = Math.max(0, 1 - nx * nx * 0.85)
+      let dyH = 0
+      if (ny < 0.15) {
+        const t = Math.max(0, (0.15 - ny) / 1.15)
+        dyH = ry * 0.40 * t * arch
+      } else {
+        const t = Math.max(0, (ny - 0.15) / 0.85)
+        dyH = -ry * 0.13 * t * (0.4 + 0.6 * arch)
+      }
+      happy[o + 1] = dyH
+      happy[o + 2] = 0.006 * Math.abs(dyH) / ry
+      const mid = Math.max(0, 1 - nx * nx * 0.6)
+      const dyW = (pos[o + 1] - cy) * 0.12 * mid + ry * 0.025 * mid
+      wide[o + 1] = dyW
+      wide[o + 2] = 0.004 * Math.abs(dyW) / ry
+      const falloff = Math.pow(Math.max(0, 1 - (nx * nx + ny * ny) * 0.85), 1.5)
+      gazeUp[o + 1] = 0.022 * falloff
+      gazeUp[o + 2] = 0.004 * falloff
+      gazeDown[o + 1] = -0.022 * falloff
+      gazeDown[o + 2] = 0.004 * falloff
+    }
+    addTarget('Eye_Happy', happy)
+    addTarget('Eye_Wide', wide)
+    const gazeRightIdx = targetNames.indexOf('Gaze slightly right')
+    if (gazeRightIdx >= 0) {
+      const src = targets[gazeRightIdx]
+      const gazeLeft = new Float32Array(nVerts * 3)
+      for (let i = 0; i < nVerts; i++) {
+        const o = i * 3
+        const sx = src[o], sy = src[o + 1], sz = src[o + 2]
+        const mag = Math.hypot(sx, sz)
+        gazeLeft[o] = -sx
+        gazeLeft[o + 1] = sy
+        gazeLeft[o + 2] = -sz + Math.min(0.005, mag * 0.25)
+      }
+      addTarget('Eye_Gaze_Left', gazeLeft)
+    }
+    addTarget('Eye_Gaze_Up', gazeUp)
+    addTarget('Eye_Gaze_Down', gazeDown)
+    const blinkIdx = targetNames.indexOf('V1_Blink')
+    if (blinkIdx >= 0) defaultWeights[blinkIdx] = 0
+  } else if (nodeName.startsWith('Mouth |')) {
+    const byName = name => {
+      const idx = targetNames.indexOf(name)
+      return idx >= 0 ? targets[idx] : null
+    }
+    const dSmile = byName('Smile'), dA = byName('A'), dO = byName('O'), dU = byName('U'), dOpen = byName('Open')
+    if (dSmile || dA || dO || dU) {
+      const happyOpen = new Float32Array(nVerts * 3)
+      const surprisedO = new Float32Array(nVerts * 3)
+      const pout = new Float32Array(nVerts * 3)
+      const isLip = nodeName === 'Mouth | Lip' || nodeName === 'Mouth | perioral skin'
+      for (let i = 0; i < nVerts * 3; i++) {
+        happyOpen[i] = (dSmile ? 0.85 * dSmile[i] : 0) + (dA ? 0.35 * dA[i] : 0) + (dOpen ? 0.15 * dOpen[i] : 0)
+        surprisedO[i] = (dO ? 0.72 * dO[i] : 0) + (dU ? 0.28 * dU[i] : 0)
+        pout[i] = dU ? 0.50 * dU[i] : 0
+      }
+      if (isLip && dU) {
+        for (let i = 0; i < nVerts; i++) {
+          const o = i * 3
+          const uMag = Math.hypot(dU[o], dU[o + 1], dU[o + 2])
+          const w = Math.min(1, uMag * 25)
+          pout[o + 1] += 0.005 * w
+          pout[o + 2] += 0.004 * w
+        }
+      }
+      addTarget('Mouth_Happy_Open', happyOpen)
+      addTarget('Mouth_Surprised_O', surprisedO)
+      addTarget('Mouth_Pout', pout)
+    }
+  }
+
+  return targets.length ? { ...prim, targets, targetNames, defaultWeights } : prim
 }
 
 // --- Attribute-aware QEM mesh simplifier ---
@@ -1020,7 +1161,7 @@ export function optimizeAvatarGlb(inputBuffer) {
         const maxGeomErr = node.name === 'Mouth | perioral skin' ? 5e-7 : 1e-6
         simplified = simplifyPrimitive(primObj, targetTris, { lockBoundary, faceProtect, maxGeomErr })
       }
-      prims.push(simplified)
+      prims.push(appendFrontExpressionMorphs(node.name, simplified))
     }
     if (prims.length) nodeData.set(ni, { node, prims })
   }
@@ -1036,6 +1177,8 @@ export function optimizeAvatarGlb(inputBuffer) {
     const keepSeparate = prims.length !== 1 ||
       node.name?.startsWith('Eye |') ||
       node.name?.startsWith('Hair V7') ||
+      node.name?.startsWith('Expression | brow') ||
+      node.name?.startsWith('Teardrop earring') ||
       (node.skin !== undefined && hasNonIdentityTransform(node)) ||
       (node.children?.length > 0)
     if (keepSeparate) {
@@ -1143,8 +1286,9 @@ export function optimizeAvatarGlb(inputBuffer) {
     const raw = bin.subarray(bv.byteOffset || 0, (bv.byteOffset || 0) + bv.byteLength)
     let bytes = raw
     if (img.mimeType === 'image/png') {
-      const maxDim = highResImages.has(ii) ? 768 : raw.length < 16384 ? 256 : 512
-      bytes = downscalePngRgba(raw, maxDim)
+      // Preserve native full resolution up to 2048px (eyes 1024x1536, fringe 1536x1536, hair 1024x1024)
+      // so HiDPI 250%/300% displays stay razor-sharp with zero box-filter blur.
+      bytes = downscalePngRgba(raw, 2048)
     }
     const newBv = pushBufferView(bytes)
     const outImg = { bufferView: newBv, mimeType: img.mimeType || 'image/png' }
