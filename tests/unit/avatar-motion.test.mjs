@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {MotionDirector,MOTION_DURATION_MS,gesturePose} from '../../src/avatar/motion.mjs'
+import {MotionDirector,MOTION_DURATION_MS,gesturePose,gestureExpression} from '../../src/avatar/motion.mjs'
 test('semantic and random gestures have nonzero poses',()=>{
  for(const [word,kind,axis] of [['不行','shake','yaw'],['好的','nod','nod'],['可以','nod','nod']]){
   const director=new MotionDirector()
@@ -87,4 +87,28 @@ test('semantic cues take priority over due random gestures without interrupting 
  assert.equal(d.sample(frame('不行'),9900).kind,'glance_left')
  assert.equal(d.sample(frame('不行'),11600).kind,'shake')
  assert.equal(d.sample(frame('不行'),11600).sequence,3)
+})
+test('front-facing expressions stay within gentle yaw bounds and drive facial morphs',()=>{
+ const cases=[
+  ['搞定','wink','eyeHappyR'],['哇，真的吗','surprised','eyeWide'],['让我想想','thinking','gazeUp'],
+  ['为什么','curious','browArchR'],['过奖啦','shy','browWorried'],['抱歉','apologize','browWorried'],
+  ['早上好','greet_bow','eyeHappyL'],['太棒了','excited','mouthHappyOpen'],['小菜一碟','proud','browArchL'],
+  ['哼','pout','pout'],
+ ]
+ for(const [word,kind,exprKey] of cases){
+  const d=new MotionDirector(()=>0)
+  const act=d.sample(frame(word),0)
+  assert.equal(act.kind,kind,word)
+  const mid=d.sample(frame(word),600)
+  const pose=gesturePose(mid)
+  assert.ok(Math.abs(pose.yaw)<=.18,`yaw too large for ${kind}: ${pose.yaw}`)
+  assert.ok(gestureExpression(mid)[exprKey]>.2,`expected ${exprKey} > 0.2 for ${kind}`)
+ }
+ assert.equal(gestureExpression({kind:'wink',elapsed:.25,envelope:.5}).eyeHappyR,0,'wink should stay open before pulse')
+ assert.ok(gestureExpression({kind:'wink',elapsed:.55,envelope:1}).eyeHappyR>.5,'wink should peak briefly mid-gesture')
+ assert.equal(gestureExpression({kind:'wink',elapsed:.85,envelope:.5}).eyeHappyR,0,'wink should reopen quickly after pulse')
+ for(const kind of ['nod','shake','laugh','glance_left','glance_right','tilt']){
+  const pose=gesturePose({kind,elapsed:.6,envelope:1})
+  assert.ok(Math.abs(pose.yaw)<=.18,`yaw too large for ${kind}: ${pose.yaw}`)
+ }
 })

@@ -15,9 +15,12 @@
     .sub{margin:14px 0 30px;color:var(--muted);font-size:15px}
     .settings-shell{display:grid;grid-template-columns:158px minmax(0,1fr);gap:32px;align-items:start}
     .settings-nav{position:sticky;top:24px;display:grid;gap:4px;padding-top:8px}
-    .settings-nav a{color:var(--muted);text-decoration:none;padding:9px 12px;border-radius:9px;font-size:13px;transition:background .15s,color .15s}
+    .settings-nav a{display:flex;align-items:center;justify-content:space-between;gap:6px;color:var(--muted);text-decoration:none;padding:9px 12px;border-radius:9px;font-size:13px;transition:background .15s,color .15s}
     .settings-nav a:hover,.settings-nav a[aria-current=true]{background:#b3e9cb10;color:var(--accent)}
     .settings-nav small{color:#82998a;font-size:10px;letter-spacing:1.5px;padding:12px;margin-bottom:2px}
+    .new-badge{display:inline-flex;align-items:center;padding:2px 7px;border-radius:999px;font-size:10px;font-weight:700;letter-spacing:.6px;line-height:1.3;background:#ed9b3526;color:#f7c57a;border:1px solid #ed9b3560;text-transform:uppercase;flex-shrink:0}
+    #wake-settings h2{display:flex;align-items:center;gap:10px}
+    #wake-settings[data-wake-highlight=true]{border-color:#ed9b3599;box-shadow:0 0 0 3px #ed9b3522,0 4px 20px #00000014;transition:border-color .4s,box-shadow .4s}
     .settings-content{min-width:0}.panel{background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:28px;scroll-margin-top:24px;box-shadow:0 4px 20px #00000008}
     h2{margin:0 0 18px;font-size:17px;font-weight:650;letter-spacing:-.3px}h3{font-weight:600}
     .section-note,.muted{color:var(--muted);font-size:12px;line-height:1.75}.section-note{margin:8px 0 18px}
@@ -46,11 +49,22 @@
     #assistantNickname{max-width:360px}#submitFeedback{margin-top:12px}#saveDuet{margin-top:0}
     footer{font-size:11px;color:#82998a;margin:28px 0 0}
     .layout{display:grid;grid-template-columns:310px 1fr;gap:18px}.session{border:1px solid var(--line);padding:12px;margin:8px 0;border-radius:10px}.session.active{background:#243e2e}.session strong{display:block}.session-main{cursor:pointer}.session-actions{display:flex;gap:6px;margin-top:9px}.session-actions button{font-size:12px;padding:5px}.job{border-top:1px solid var(--line);padding:12px 0}.status{font-size:12px;padding:3px 8px;border-radius:20px;background:#344339}.status.failed{color:#ffb3bf}.status.succeeded{color:#9bf0c9}.task,.result{white-space:pre-wrap;overflow-wrap:anywhere}.result{background:var(--input);padding:10px;border-radius:8px}
+    html{scrollbar-color:#2f4338 #101614;scrollbar-width:thin}
+    ::-webkit-scrollbar{width:8px;height:8px}
+    ::-webkit-scrollbar-track{background:transparent}
+    ::-webkit-scrollbar-thumb{background:#2d4035;border-radius:999px;border:2px solid transparent;background-clip:content-box}
+    ::-webkit-scrollbar-thumb:hover{background:#405a4b;border:2px solid transparent;background-clip:content-box}
+    body[data-embedded=true] main{padding:24px 28px 40px}
+    body[data-embedded=true] .eyebrow{display:none}
+    body[data-embedded=true] h1{font-size:34px}
+    body[data-embedded=true] .sub{margin:8px 0 22px;font-size:14px}
+    body[data-embedded=true] .settings-nav{top:20px}
     @media(max-width:760px){main{padding:30px 18px}.settings-shell{grid-template-columns:1fr;gap:20px}.settings-nav{position:static;display:flex;flex-wrap:wrap;gap:4px;padding:0}.settings-nav small{display:none}.settings-nav a{padding:7px 10px}.panel{padding:22px}.layout{grid-template-columns:1fr}}
     @media(max-width:440px){main{padding:24px 12px}.panel{padding:18px;border-radius:16px}.cards{grid-template-columns:repeat(2,minmax(0,1fr))}h1{font-size:44px}}
   </style>
 </head>
 <body>
+<script>try{if(window.self!==window.top)document.body.dataset.embedded='true'}catch{document.body.dataset.embedded='true'}</script>
 <main>
   <div class="eyebrow">DEEPSEEK HARNESS</div>
   <h1>duet<span id="duetMark" style="color:#ed9b35">.</span></h1>
@@ -58,7 +72,7 @@
   <div class="settings-shell">
   <nav class="settings-nav" aria-label="设置分组">
     <small>偏好设置</small>
-    <a href="#work-settings">工作方式</a><a href="#nickname-settings">助手昵称</a><a href="#voice-settings">音色</a><a href="#avatar-settings">3D 形象</a><a href="#microphone-settings">麦克风</a><a href="#shortcut-settings">快捷键</a>
+    <a href="#work-settings">工作方式</a><a href="#nickname-settings">助手昵称</a><a href="#voice-settings">音色</a><a href="#avatar-settings">3D 形象</a><a href="#microphone-settings">麦克风</a><a href="#wake-settings"><span>休眠与唤醒</span><span class="new-badge" data-wake-new-badge>NEW</span></a><a href="#shortcut-settings">快捷键</a>
     <small>服务与帮助</small>
     <a href="#tutorial-settings">使用教学</a><a href="#feedback-settings">意见反馈</a>
   </nav>
@@ -144,8 +158,8 @@
   </section>
   <section class="panel" id="avatar-settings" style="margin-bottom:18px">
     <h2>3D 形象</h2>
-    <label><input id="avatarEnabled" type="checkbox" style="width:auto"> 打开3D形象（实验）</label>
-    <label><input id="avatarWebOnly" type="checkbox" style="width:auto"> 仅在网页端显示（适用于dsh装在服务器）</label>
+    <label><input id="avatarEnabled" type="checkbox" style="width:auto"> 打开 3D 形象</label>
+    <label><input id="avatarWebOnly" type="checkbox" style="width:auto"> 仅在网页端显示（适用于 DSH 装在服务器）</label>
     <label for="avatarSize">形象大小</label>
     <button id="avatarSize" type="button" style="display:inline-flex;align-items:center;gap:10px;width:auto"></button>
     <p class="section-note">形象可以陪伴在桌面上，也可以显示在 duet 栏上方。打开形象不会开启语音。</p>
@@ -159,6 +173,65 @@
     <select id="microphoneDevice" disabled><option value="">系统默认麦克风</option></select>
     <div class="row"><button id="refreshMicrophones" class="secondary" type="button" style="width:auto">刷新设备</button></div>
     <p id="microphoneStatus" class="muted" role="status" aria-live="polite"></p>
+  </section>
+  <section class="panel" id="wake-settings" style="margin-bottom:18px">
+    <h2><span>休眠与唤醒</span><span class="new-badge" data-wake-new-badge>NEW</span></h2>
+    <label for="wakeIdleTier">交互模式空闲休眠时间</label>
+    <select id="wakeIdleTier" data-wake-idle disabled>
+      <option value="off">关闭</option>
+      <option value="10000">10 秒</option>
+      <option value="30000">30 秒</option>
+      <option value="60000">1 分钟</option>
+      <option value="180000">3 分钟</option>
+    </select>
+    <p class="section-note">交互模式空闲达到设定时间后进入休眠，任务完成后仍可播报。休眠期间仅在本地监听唤醒词；唤醒时会上传唤醒前的一小段音频。</p>
+    <div data-wake-model-panel hidden style="margin:14px 0;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:#142119">
+      <div class="row" style="margin-top:0;justify-content:space-between">
+        <span data-wake-model-text class="muted">正在检查本地唤醒模型…</span>
+        <div class="row" style="margin-top:0">
+          <button data-wake-model-retry type="button" class="secondary" hidden>重试下载</button>
+          <button data-wake-model-cancel type="button" class="secondary" hidden>取消</button>
+        </div>
+      </div>
+      <div data-wake-progress-wrap hidden style="margin-top:8px;height:6px;border-radius:999px;background:#25362c;overflow:hidden">
+        <div data-wake-progress-bar style="height:100%;width:0%;background:var(--accent);transition:width .15s"></div>
+      </div>
+    </div>
+    <div data-wake-config hidden>
+      <div class="row" style="justify-content:space-between;margin-top:12px">
+        <div>
+          <span class="muted">当前唤醒词：</span>
+          <strong data-wake-word-display>duet</strong>
+        </div>
+        <a href="#nickname-settings" class="muted" style="text-decoration:underline">去修改助手昵称</a>
+      </div>
+      <div data-wake-fallback-wrap hidden style="margin-top:10px">
+        <p data-wake-short-note class="section-note" style="margin:0 0 8px;color:#f4c77b">当前昵称较短，容易误触。建议修改助手昵称，或临时指定一个唤醒词：</p>
+        <div class="row" style="margin-top:0">
+          <input data-wake-keyword type="text" maxlength="24" placeholder="例如：小奏 / 你好duet" autocomplete="off" spellcheck="false">
+          <button data-wake-keyword-save type="button" class="secondary">应用</button>
+        </div>
+      </div>
+      <div data-wake-calibration hidden style="margin-top:16px;padding-top:16px;border-top:1px solid var(--line)">
+        <div class="row" style="margin-top:0;flex-wrap:wrap">
+          <button data-wake-test type="button">测试唤醒词</button>
+          <button data-wake-clear-hits type="button" class="secondary" hidden>清空记录</button>
+          <label style="margin:0;display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted)">
+            <input data-wake-verify-mode type="checkbox" style="margin:0"> 用当前阈值验证
+          </label>
+        </div>
+        <p data-wake-test-hint class="section-note" style="margin:8px 0">点击“测试唤醒词”后，请用平时说话的音量叫几次当前名字，系统会显示每次命中的分数并推荐合适阈值。</p>
+        <div data-wake-hits style="display:flex;flex-wrap:wrap;gap:8px;margin:8px 0"></div>
+        <div data-wake-recommend hidden class="row" style="margin:10px 0;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:#142119;justify-content:space-between">
+          <span data-wake-recommend-text class="muted"></span>
+          <button data-wake-apply-recommend type="button" class="secondary">采用推荐阈值</button>
+        </div>
+        <label for="wakeThreshold">唤醒阈值：<strong data-wake-threshold-value>0.25</strong></label>
+        <input id="wakeThreshold" data-wake-threshold type="range" min="0.10" max="0.60" step="0.05" value="0.25" style="padding:0;border:0;background:transparent">
+        <div class="row" style="margin-top:2px;justify-content:space-between"><span class="muted">更灵敏（0.10）</span><span class="muted">更防误触（0.60）</span></div>
+      </div>
+    </div>
+    <p data-wake-status class="muted" role="status" aria-live="polite"></p>
   </section>
   <section class="panel" id="shortcut-settings" style="margin-bottom:18px">
     <h2>快捷键</h2>
@@ -214,7 +287,16 @@
 </main>
 <script type="module">
   const navLinks=[...document.querySelectorAll('.settings-nav a')];
+  let lockedHash='',lockTimer=0;
+  const clearHashLock=()=>{lockedHash='';clearTimeout(lockTimer);lockTimer=0;};
+  window.addEventListener('wheel',clearHashLock,{passive:true});
+  window.addEventListener('touchstart',clearHashLock,{passive:true});
+  for(const link of navLinks)link.addEventListener('click',clearHashLock);
   const highlightSection=()=>{
+    if(lockedHash){
+      for(const link of navLinks)link.setAttribute('aria-current',String(link.hash===lockedHash));
+      return;
+    }
     const sections=navLinks.map(link=>document.querySelector(link.hash)).filter(Boolean).sort((a,b)=>a.offsetTop-b.offsetTop);
     const active=sections.filter(section=>section.getBoundingClientRect().top<=100).at(-1)||sections[0];
     for(const link of navLinks)link.setAttribute('aria-current',String(link.hash==='#'+active?.id));
@@ -222,6 +304,24 @@
   let navFrame=0;
   window.addEventListener('scroll',()=>{if(!navFrame)navFrame=requestAnimationFrame(()=>{navFrame=0;highlightSection();});},{passive:true});
   highlightSection();
+  let wakeHighlightTimer=0;
+  const focusHashTarget=()=>{
+    if(location.hash!=='#wake-settings')return;
+    try{localStorage.setItem('dsh-duet.wake-promo.v1','seen');}catch{}
+    const target=document.getElementById('wake-settings');
+    if(!target)return;
+    lockedHash='#wake-settings';
+    clearTimeout(lockTimer);
+    lockTimer=setTimeout(clearHashLock,1200);
+    for(const link of navLinks)link.setAttribute('aria-current',String(link.hash==='#wake-settings'));
+    target.scrollIntoView({block:'start'});
+    target.dataset.wakeHighlight='true';
+    clearTimeout(wakeHighlightTimer);
+    wakeHighlightTimer=setTimeout(()=>{delete target.dataset.wakeHighlight;},2600);
+  };
+  focusHashTarget();
+  requestAnimationFrame(focusHashTarget);
+  window.addEventListener('hashchange',focusHashTarget);
   import { AVATAR_KEY, AVATAR_PRESENTATION_LABELS, avatarPreferences, saveAvatarPreferences } from '/duet/assets/shared/avatar.mjs';
   import { sizeButton, nextAvatarSize, avatarCloseConfirmation } from '/duet/assets/shared/avatar-ui.mjs';
   const avatarConfirm=avatarCloseConfirmation();
@@ -253,7 +353,7 @@
     if(enabled||await avatarConfirm.ask())avatarSave({enabled});
   };
   window.addEventListener('pagehide',()=>{avatarConfirm.dispose();avatarChannel?.close();window.removeEventListener('storage',avatarStorage);},{once:true});
-  import { identityFetch } from '/duet/assets/client/identity.mjs?v=0.3.5';
+  import { identityFetch } from '/duet/assets/client/identity.mjs?v=0.4.0';
   import { mountWorkMode, workModeOnboarding } from '/duet/assets/client/work-mode.mjs';
   const modePreview=workModeOnboarding(undefined,{preview:true});
   let previewRequested=new URL(location.href).searchParams.get('preview')==='work-mode';
@@ -265,6 +365,10 @@
     const disposeVoices=mountVoices(document.getElementById('duetVoices'));
     window.addEventListener('pagehide',disposeVoices,{once:true});
   }).catch(()=>{document.querySelector('#duetVoices [data-status]').textContent='音色设置暂不可用，请刷新后重试。';});
+  import('/duet/assets/client/wake-settings.mjs').then(({mountWakeSettings})=>{
+    const disposeWakeSettings=mountWakeSettings(document.getElementById('wake-settings'));
+    window.addEventListener('pagehide',disposeWakeSettings,{once:true});
+  }).catch(()=>{document.querySelector('#wake-settings [data-wake-status]').textContent='唤醒设置暂不可用，请刷新后重试。';});
   const base = "/duplex-control/api";
   let debugEnabled = false, settingsRevision = null, feedbackSubmitting = false;
   let nicknameDirty = false, nicknameRevision = null;
@@ -472,6 +576,13 @@
       nicknameRevision = result.revision; nicknameDirty = false;
       $('assistantNickname').value = result.nickname;
       $('nicknameStatus').textContent = '已保存，下次开启语音时使用这个昵称。';
+      try {
+        window.dispatchEvent(new CustomEvent('duet:nickname-changed', { detail: { nickname: result.nickname } }));
+        if (typeof BroadcastChannel === 'function') {
+          const ch = new BroadcastChannel('dsh-duet.nickname.v1');
+          try { ch.postMessage({ nickname: result.nickname }); } finally { ch.close(); }
+        }
+      } catch {}
     } catch { $('nicknameStatus').textContent = '昵称保存失败，请重试'; }
     finally { $('saveNickname').disabled = false; }
   };
@@ -503,7 +614,7 @@
   }
   $('openTutorial').onclick = async () => {
     try {
-      const {requestTutorial} = await import('/duet/assets/client/tutorial-request.mjs?v=0.3.5');
+      const {requestTutorial} = await import('/duet/assets/client/tutorial-request.mjs?v=0.4.0');
       requestTutorial(localStorage);
       $('tutorialStatus').textContent = '请回到 DSH 页面继续教学。';
     } catch { $('tutorialStatus').textContent = '暂时无法打开教学，请允许浏览器存储后重试。'; }
@@ -512,11 +623,11 @@
   setInterval(() => { loadDuetConfig().catch(showConnectionUnavailable); }, 2000);
   void loadNotices();
   setInterval(loadNotices, 60000);
-  import('/duet/assets/client/shortcuts.mjs?v=0.3.5').then(({mountShortcutSettings}) => {
+  import('/duet/assets/client/shortcuts.mjs?v=0.4.0').then(({mountShortcutSettings}) => {
     const dispose = mountShortcutSettings({speaker:$('speakerShortcut'),mic:$('micShortcut'),clearSpeaker:$('clearSpeakerShortcut'),clearMic:$('clearMicShortcut'),status:$('shortcutStatus')});
     window.addEventListener('pagehide', e => {if(!e.persisted)dispose()}, {once:true});
   }).catch(() => { $('shortcutStatus').textContent = '暂时无法加载快捷键设置，请刷新重试。'; });
-  import('/duet/assets/client/microphone.mjs?v=0.3.5').then(({mountMicrophoneSettings}) => {
+  import('/duet/assets/client/microphone.mjs?v=0.4.0').then(({mountMicrophoneSettings}) => {
     const dispose = mountMicrophoneSettings({select:$('microphoneDevice'),refresh:$('refreshMicrophones'),status:$('microphoneStatus')});
     window.addEventListener('pagehide', dispose, {once:true});
   }).catch(() => { $('microphoneStatus').textContent = '暂时无法加载麦克风设置，请刷新重试。'; });

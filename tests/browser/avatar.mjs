@@ -24,7 +24,8 @@ const server=createServer(async(req,res)=>{
   window.audio=new DuetAudio();window.notices=[];window.requested=[];window.current={mode:'online',ready:true};window.sent=[];
   localStorage.setItem('dsh.duet.avatar.v1',JSON.stringify({enabled:true,webOnly:true}));
   const toggle=document.createElement('button');toggle.dataset.duetAvatarToggle='';document.querySelector('#controls').prepend(toggle);
-  window.avatar=mountAvatar({controls:()=>document.querySelector('#controls'),audio,state:()=>current,notice:x=>notices.push(x),requestMode:x=>requested.push(x),focusedSession:()=> 'fixture-session'});
+  window.avatarStates=[];
+  window.avatar=mountAvatar({controls:()=>document.querySelector('#controls'),audio,state:()=>current,notice:x=>notices.push(x),requestMode:x=>requested.push(x),focusedSession:()=> 'fixture-session',onStateChange:value=>avatarStates.push(value)});
   toggle.onclick=()=>avatar.toggle();
   // Deterministic sample clock; real DuetAudio caption/interrupt logic and real GLB.
   // Actual WebAudio stop/fade behavior is covered by audio-interruption.mjs.
@@ -52,6 +53,17 @@ try{
   await page.goto(`http://127.0.0.1:${server.address().port}/`)
   await page.waitForSelector('[data-duet-avatar][data-ready=true]',{timeout:60000})
   assert.equal(await page.locator('[data-duet-avatar] canvas').count(),1)
+  assert.deepEqual(await page.evaluate(()=>avatar.snapshot()),{enabled:true,visible:true,presentation:'web'})
+  assert.ok(await page.evaluate(()=>avatarStates.some(s=>s.visible===true&&s.presentation==='web')))
+  await page.evaluate(()=>{current.sleeping=true})
+  await page.clock.runFor(250)
+  assert.equal(await page.locator('[data-duet-avatar-sleep]').isVisible(),true)
+  assert.equal(await page.locator('[data-duet-avatar-sleep]').textContent(),'zzz')
+  await mkdir(new URL('../../artifacts/avatar/',import.meta.url),{recursive:true})
+  await page.screenshot({path:new URL('../../artifacts/avatar/sleeping-web.png',import.meta.url).pathname})
+  await page.evaluate(()=>{current.sleeping=false})
+  await page.clock.runFor(250)
+  assert.equal(await page.locator('[data-duet-avatar-sleep]').isVisible(),false)
   await page.waitForTimeout(50)
   assert.equal(activities[0]?.event,'avatar.started')
   assert.equal(activities[0].position.space,'viewport_css')
@@ -71,6 +83,8 @@ try{
   assert.equal(await toggle.getAttribute('aria-pressed'),'true')
   await toggle.click();await page.locator('[data-avatar-close-choice=confirm]').click();await page.locator('[data-duet-avatar]').waitFor({state:'detached'})
   assert.equal(await toggle.getAttribute('aria-pressed'),'false')
+  assert.deepEqual(await page.evaluate(()=>avatar.snapshot()),{enabled:false,visible:false,presentation:'off'})
+  assert.deepEqual(await page.evaluate(()=>avatarStates.at(-1)),{enabled:false,visible:false,presentation:'off'})
   await toggle.click();await page.waitForSelector('[data-duet-avatar][data-ready=true]',{timeout:60000})
   assert.equal(await toggle.getAttribute('aria-pressed'),'true')
   await page.evaluate(()=>avatar.inputWritten('测试写入文字','fixture-session'))
@@ -161,6 +175,8 @@ try{
   await page.evaluate(()=>prefs({enabled:true,webOnly:false}))
   for(let i=0;i<100&&!frames.length;i++)await page.waitForTimeout(50)
   assert.ok(frames.length>0)
+  assert.deepEqual(await page.evaluate(()=>avatar.snapshot()),{enabled:true,visible:true,presentation:'desktop'})
+  assert.ok(await page.evaluate(()=>avatarStates.some(s=>s.visible===true&&s.presentation==='desktop')))
   assert.ok(frames.every(f=>!('delta' in f)&&!('response_id' in f)&&!('session_id' in f)))
   command({type:'size',size:'small'})
   await page.waitForFunction(()=>JSON.parse(localStorage.getItem('dsh.duet.avatar.v1')).size==='small')

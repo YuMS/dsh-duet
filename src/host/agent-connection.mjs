@@ -32,6 +32,8 @@ export function overviewDelta(before, after, path = '') {
 export class AgentConnection {
   constructor(service, send, present, traceOptions={}) {
     this.traceOptions=traceOptions
+    this.taskActivity=traceOptions.taskActivity || null
+    this.stopActivity=null
     this.present=present;this.liveRequests=new Set();this.liveRunKeys=new Set();this.focusedResults=new Set()
     this.service = service; this.send = send; this.closed = false; this.ready = false
     this.inflight = null; this.stop = null; this.source = null
@@ -61,6 +63,9 @@ export class AgentConnection {
     this.traceLab('voice.context',{overview:this.overview})
     this.replayThrough=this.source.latestSequence?.() ?? Infinity
     this.stop = this.source.subscribe(() => this.flush())
+    if(this.present && this.taskActivity?.subscribe){
+      this.stopActivity = this.taskActivity.subscribe(() => this.showTasks())
+    }
     this.showTasks()
     if(this.present && this.source.taskRows){
       this.uiTimer=setInterval(()=>this.showTasks(),5000);this.uiTimer.unref?.()
@@ -75,9 +80,22 @@ export class AgentConnection {
         // Local notification identity; never send native ticket metadata upstream.
         const ticket=this.source.runtime?.store?.tickets?.get?.(row.session_id?.replace(/^worker-/,''))
         const run=ticket?.assignments?.at(-1)
+        const live=['queued','pending','running','progress'].includes(row.state) && !row.finished_at
+          ? this.taskActivity?.get?.(row.session_id) : null
         // Actual executor progress, not model selection metadata. Only project
         // the latest assignment: an older run must not look like current work.
-        const progress=ticket?.attention?.question || run?.report?.summary || ticket?.ended?.reason
+        let progress=ticket?.attention?.question
+        if(!progress){
+          if(run?.report?.summary && run.report.state!=='progress'){
+            progress=run.report.summary
+          }else if(live?.text){
+            const reportAt=run?.report?.state==='progress' && run.report.at ? Date.parse(run.report.at) : NaN
+            progress=run?.report?.state==='progress' && run.report.summary && Number.isFinite(reportAt) && reportAt>live.updatedAt
+              ? run.report.summary : live.text
+          }else{
+            progress=run?.report?.summary || ticket?.ended?.reason
+          }
+        }
         return {...row,...(ticket?.attention?.id?{attention_id:ticket.attention.id}:{}),
           ...(typeof progress==='string'&&progress.trim()?{progress:progress.slice(0,4000)}:{})}
       })
@@ -202,6 +220,7 @@ export class AgentConnection {
     clearInterval(this.uiTimer);this.liveRequests.clear()
     this.traceSender?.close()
     this.closed = true; this.stop?.(); this.stop = null
+    this.stopActivity?.(); this.stopActivity = null
     const active = this.service && leases.get(this.service)
     if (active?.get(this.workspaceId) === this) active.delete(this.workspaceId)
     // Detach delivery, not execution. The native Engine owns running tasks.

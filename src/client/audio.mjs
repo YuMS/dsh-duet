@@ -1,4 +1,4 @@
-import { microphoneConstraints } from './microphone.mjs?v=0.3.5'
+import { microphoneConstraints } from './microphone.mjs?v=0.4.0'
 import { captionCue, captionAt, AudioCaptionTimeline } from '../shared/avatar.mjs'
 
 export const AUDIO_STOP_PROTOCOL = 'audio_stop_candidates_v1'
@@ -43,6 +43,9 @@ export class DuetAudio {
   }
 
   async startMic(send, onFailure = () => {}, report = () => {}) {
+    // Wake/sleep reconnects keep one device stream and change only its consumer.
+    this.captureSink = send
+    if (this.stream?.getAudioTracks().some(track => track.readyState === 'live') && this.capture) return
     const epoch = this.epoch
     // Exact selection: an unplugged device must not silently use a different mic.
     const stream = await navigator.mediaDevices.getUserMedia(microphoneConstraints())
@@ -95,7 +98,7 @@ export class DuetAudio {
     this.source = this.context.createMediaStreamSource(stream)
     this.capture = new AudioWorkletNode(this.context, 'duet-audio-capture')
     watch(this.capture, 'processorerror', () => fail('audio_capture_failed'))
-    this.capture.port.onmessage = e => { if (epoch === this.epoch) send(e.data) }
+    this.capture.port.onmessage = e => { if (epoch === this.epoch) this.captureSink?.(e.data) }
     this.mute = this.context.createGain()
     this.mute.gain.value = 0
     this.source.connect(this.capture).connect(this.mute).connect(this.context.destination)
@@ -144,7 +147,7 @@ export class DuetAudio {
     gain.connect(this.avatarOutput())
     const start = Math.max(this.context.currentTime + 0.04, this.nextTime)
     this.nextTime = start + pcm.length / rate
-    const response = this.responses.get(key) || { response_id: event.response_id, generation: event.generation, played: 0, basePlayed: 0, received: 0, chunks: [] }
+    const response = this.responses.get(key) || { response_id: event.response_id, generation: event.generation, played: 0, basePlayed: 0, received: 0, chunks: [], send }
     const chunk = { start, samples: pcm.length, rate, sampleStart: response.received, node, gain, ended: false }
     let spoken=event.text
     if(!spoken && this.spokenSegments.has(segmentKey)){
@@ -188,7 +191,7 @@ export class DuetAudio {
       this.captionTimeline.text(key,played)
       if (played > r.played) {
         r.played = played
-        send({ type: 'output_audio_buffer.playback_progress', response_id: r.response_id, generation: r.generation, played_samples: played })
+        ;(r.send || send)({ type: 'output_audio_buffer.playback_progress', response_id: r.response_id, generation: r.generation, played_samples: played })
       }
       while (!r.stopping && r.chunks.length && this.context.currentTime >= r.chunks[0].start + r.chunks[0].samples / r.chunks[0].rate) {
         r.basePlayed += r.chunks.shift().samples
@@ -300,11 +303,11 @@ export class DuetAudio {
     this.responses.delete(key)
   }
 
-  clear(send = () => {}) {
-    this.progress(send)
+  clear(send = null) {
+    if (send) this.progress(send)
     for (const [key, r] of this.responses) {
       this.cleared.add(key)
-      send({ type: 'output_audio_buffer.cleared', response_id: r.response_id, generation: r.generation, played_samples: r.played })
+      if (send) (r.send || send)({ type: 'output_audio_buffer.cleared', response_id: r.response_id, generation: r.generation, played_samples: r.played })
     }
     for (const r of this.responses.values()) for (const c of r.chunks) c.gain.disconnect()
     for (const node of this.nodes) { node.onended = null; node.stop(); node.disconnect() }
@@ -324,8 +327,10 @@ export class DuetAudio {
     this.tones.clear()
     this.stream?.getTracks().forEach(t => t.stop())
     this.stream = null
+    this.captureSink = null
     this.source?.disconnect()
     this.capture?.disconnect()
+    this.capture = null
     this.mute?.disconnect()
     this.clear()
     this.cleared.clear()

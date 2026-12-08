@@ -13,7 +13,7 @@ const rows=[];store.insert=async row=>{rows.push(row);return {archive_id:'fixtur
 const feedback=new FeedbackService(store)
 const base={endpoints:{online:'wss://fixture.invalid/ws',tts_only:'wss://fixture.invalid/ws'}}
 const settings=new DuetSettings(base,{path:join(dir,'voice.json')})
-let issued=0,configCalls=0,failed=false,workspaceHeaders
+let issued=0,configCalls=0,failed=false,workspaceHeaders,diagnosticHeaders,wakeDownloadHeaders,wakeCancelHeaders
 const errors=[]
 const browser=await chromium.launch({headless:true})
 try{
@@ -37,6 +37,13 @@ try{
       // Simulate the Desktop response bridge: discard Set-Cookie.
       return route.fulfill({json:{...settings.public(),feedback_enabled:true,feedback_identity:token}})
     }
+    if(path==='/duplex-control/api/voice/diagnostic'){
+      diagnosticHeaders={...req.headers()};delete diagnosticHeaders.origin;delete diagnosticHeaders.cookie
+      assert.equal(diagnosticHeaders['x-duet-identity-transport'],'local-v1')
+      const verified=Boolean(feedback.user({headers:diagnosticHeaders}))
+      assert.ok(settingsWriteAllowed({headers:diagnosticHeaders},{verifiedLocalIdentity:verified}))
+      return route.fulfill({status:202,json:{ok:true}})
+    }
     if(path==='/duplex-control/api/voice/dedicated-workspace'){
       workspaceHeaders={...req.headers()};delete workspaceHeaders.origin;delete workspaceHeaders.cookie
       assert.equal(req.method(),'POST')
@@ -55,6 +62,17 @@ try{
       const input=req.postDataJSON(),saved=await settings.renameNickname(input.nickname,input.revision)
       return route.fulfill({json:{ok:true,nickname:saved.nickname,revision:saved.revision}})
     }
+    if(path==='/duplex-control/api/wake/model/download'||path==='/duplex-control/api/wake/model/cancel'){
+      const headers={...req.headers()};delete headers.origin;delete headers.cookie
+      assert.equal(req.method(),'POST')
+      assert.equal(headers['x-duet-identity-transport'],'local-v1')
+      assert.ok(headers['x-duet-identity'])
+      const verified=Boolean(feedback.user({headers}))
+      assert.ok(settingsWriteAllowed({headers},{verifiedLocalIdentity:verified}))
+      if(path.endsWith('/download'))wakeDownloadHeaders=headers
+      else wakeCancelHeaders=headers
+      return route.fulfill({status:path.endsWith('/download')?202:200,json:{ok:true}})
+    }
     if(path==='/duplex-control/api/feedback'){
       const result=await feedback.submit({headers:req.headers()},req.postDataJSON())
       return route.fulfill({status:201,json:result})
@@ -66,8 +84,11 @@ try{
       import {mountRating} from '/client/feedback.mjs';
       window.load=()=>identityFetch('/duplex-control/api/voice/config');
       window.protocols=identityVoiceProtocols;
+      window.reportFailure=async()=>(await identityFetch('/duplex-control/api/voice/diagnostic',{method:'POST',headers:{'Content-Type':'application/json','X-Duplex-Settings':'1'},body:JSON.stringify({event:'browser.open_failed'})})).status;
       window.createWorkspace=async()=>(await identityFetch('/duplex-control/api/voice/dedicated-workspace',{method:'POST',headers:{'Content-Type':'application/json','X-Duplex-Settings':'1'},body:JSON.stringify({})})).json();
       window.rename=async nickname=>(await identityFetch('/duplex-control/api/duet/nickname',{method:'POST',headers:{'Content-Type':'application/json','X-Duplex-Settings':'1'},body:JSON.stringify({nickname,revision:0})})).json();
+      window.wakeDownload=async()=>(await identityFetch('/duplex-control/api/wake/model/download',{method:'POST',headers:{'Content-Type':'application/json','X-Duplex-Settings':'1'},body:'{}'})).status;
+      window.wakeCancel=async()=>(await identityFetch('/duplex-control/api/wake/model/cancel',{method:'POST',headers:{'Content-Type':'application/json','X-Duplex-Settings':'1'},body:'{}'})).status;
       window.show=ticket=>mountRating(document.querySelector('#anchor'),ticket);
       await load();window.ready=true;
       </script>`})
@@ -87,10 +108,16 @@ try{
   assert.equal(renamed.nickname,'小多')
   assert.equal(new DuetSettings(base,{path:settings.path}).public().nickname,'小多','nickname survives Host settings reload')
   const token=protocols[1].slice('duet-identity.'.length)
+  assert.equal(await page.evaluate(()=>reportFailure()),202)
+  assert.equal(diagnosticHeaders['x-duet-identity'],token)
   const workspace=await page.frames()[1].evaluate(()=>createWorkspace())
   assert.equal(workspace.workspace_id,'fixture-workspace')
   assert.equal(workspaceHeaders['x-duet-identity'],token,'Desktop workspace POST must reuse the existing signed identity')
   assert.equal(workspaceHeaders['x-duet-identity-transport'],'local-v1')
+  assert.equal(await page.frames()[1].evaluate(()=>wakeDownload()),202)
+  assert.equal(wakeDownloadHeaders['x-duet-identity'],token,'Desktop wake download POST must carry the signed identity')
+  assert.equal(await page.frames()[1].evaluate(()=>wakeCancel()),200)
+  assert.equal(wakeCancelHeaders['x-duet-identity'],token,'Desktop wake cancel POST must carry the signed identity')
   assert.equal(issued,1,'Creating a workspace must not replace the identity')
   const ticket=feedback.open({headers:{'sec-websocket-protocol':protocols.join(',')}},'fixture-session','online')
   assert.ok(ticket);feedback.close(ticket)

@@ -1,0 +1,15 @@
+{
+  "upstream": "https://github.com/k2-fsa/sherpa-onnx",
+  "tag": "v1.12.20",
+  "commit": "5ce3d6d93a5f4fe11657bf11a6bf3a022eeef22f",
+  "emscripten": "4.0.23",
+  "kws_model": "sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20",
+  "model_license": "Apache-2.0",
+  "model_precision": "fp32",
+  "files": {
+    "vendor/sherpa-onnx-wasm-kws-main.wasm": "f854562daa7231e342381f7130f9aceed2827206403ed1d246b868fc3214cc7b",
+    "vendor/sherpa-onnx-kws.js": "4605aa1e7049c15cd4eed8c81ab15ecccad4500589e9c743b8fd6ae030cacc47",
+    "vendor/sherpa-onnx-wasm-kws-main.js": "3c2ea7b14d43cbe1a236b1e046f37b56e9f47b1695ef73778e19a18c4847f53f",
+    "vendor/LICENSE.sherpa-onnx": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+  }
+}

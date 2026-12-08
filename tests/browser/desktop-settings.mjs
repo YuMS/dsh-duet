@@ -23,8 +23,31 @@ try {
   await page.frameLocator('iframe').getByRole('heading', { name: '设置已加载' }).waitFor()
   assert.equal(page.url(), 'http://localhost:19210/')
   assert.equal(page.context().pages().length, 1)
+  const styles = await page.evaluate(() => {
+    const dialog = document.querySelector('dialog[data-duet-settings-dialog]')
+    const frame = dialog?.querySelector('iframe[data-duet-settings-frame]')
+    const ds = dialog ? getComputedStyle(dialog) : null
+    const fs = frame ? getComputedStyle(frame) : null
+    return {
+      hasDialog: Boolean(dialog),
+      bg: ds?.backgroundColor,
+      radius: ds?.borderRadius,
+      display: ds?.display,
+      allow: frame?.getAttribute('allow'),
+      frameBorder: fs?.borderTopWidth,
+    }
+  })
+  assert.equal(styles.hasDialog, true)
+  assert.equal(styles.bg, 'rgb(16, 22, 20)')
+  assert.equal(styles.radius, '20px')
+  assert.equal(styles.display, 'flex')
+  assert.equal(styles.allow, 'microphone')
+  assert.equal(styles.frameBorder, '0px')
   await page.keyboard.press('Escape')
   assert.equal(await page.locator('dialog').count(), 0)
+  await page.getByRole('link', { name: 'duet 设置' }).click()
+  await page.mouse.click(5, 5)
+  assert.equal(await page.locator('dialog').count(), 0, 'backdrop click must close the settings dialog')
   await page.getByRole('link', { name: 'duet 设置' }).click()
   await page.getByRole('button', { name: '关闭设置' }).click()
   assert.equal(await page.locator('iframe').count(), 0)
@@ -32,5 +55,5 @@ try {
   await page.evaluate(() => dispose())
   assert.equal(await page.locator('dialog').count(), 0)
   assert.deepEqual(errors, [])
-  console.log('Desktop settings: iframe loads, no popup/navigation, Escape/button close, reopen and disposal passed')
+  console.log('Desktop settings: dark modal shell, iframe fills flex, no popup/navigation, Escape/backdrop/button close, reopen and disposal passed')
 } finally { await browser.close() }

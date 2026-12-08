@@ -1,6 +1,8 @@
-/** Desired voice mode is independent of a temporarily suspended connection. */
-export const PLUGIN_VERSION = '0.3.5'
+/** Desired voice mode and cloud-authoritative single-connection sleep standby. */
+export const PLUGIN_VERSION = '0.4.0'
 export const IDLE_RELEASE_MS = 60_000
+export const INTERACTION_IDLE_MS = 180_000
+export const WAKE_REQUEST_TIMEOUT_MS = 15_000
 
 const safeVersion = value => typeof value === 'string' && value.length <= 32 && /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(value) ? value : ''
 const compareVersions = (a, b) => a.split('.').reduce((result, v, i) => result || Math.sign(Number(v) - Number(b.split('.')[i])), 0)
@@ -46,8 +48,11 @@ export function compatibilityNotice(code, details = {}, mode = 'online') {
 }
 
 export class DuetState {
-  constructor({ connect, changed = () => {}, notice = () => {}, now = Date.now }) {
-    Object.assign(this, { connect, changed, notice, now })
+  constructor({ connect, changed = () => {}, notice = () => {}, now = Date.now,
+    onSleep = () => {}, onWaking = () => {}, onWoken = () => {}, onWakeFailed = () => {},
+    wakeTimeoutMs = WAKE_REQUEST_TIMEOUT_MS,
+    createWakeId = () => globalThis.crypto?.randomUUID?.() ?? `wake-${Date.now()}-${Math.random().toString(16).slice(2)}` }) {
+    Object.assign(this, { connect, changed, notice, now, onSleep, onWaking, onWoken, onWakeFailed, wakeTimeoutMs, createWakeId })
     this.mode = 'off'
     this.connection = null
     this.suspended = false
@@ -61,6 +66,58 @@ export class DuetState {
     this.ready = false
     this.retiring = Promise.resolve()
     this.recommendationShown = null
+    this.wakeEnabled = false
+    this.idleSleepMs = null
+    this.sleepSupported = false
+    this.sleeping = false
+    this.waking = false
+    this.pendingWakeId = null
+    this.wakeTimer = null
+  }
+
+  /** Single persistent WebSocket: sleep_standby stays on the online transport. */
+  get transportMode() { return this.mode }
+
+  clearWakeTimer() {
+    if (this.wakeTimer) { clearTimeout(this.wakeTimer); this.wakeTimer = null }
+  }
+
+  async configureWake({enabled = false, idleSleepMs = null} = {}) {
+    this.wakeEnabled = Boolean(enabled)
+    this.idleSleepMs = this.wakeEnabled && Number.isInteger(idleSleepMs) && idleSleepMs > 0 ? idleSleepMs : null
+    if (this.mode === 'online' && this.ready && this.sleepSupported && this.connection) {
+      this.connection.send({ type: 'session.sleep_policy.update', idle_sleep_ms: this.idleSleepMs })
+      if (!this.wakeEnabled && this.sleeping && !this.waking) {
+        this.wake({ reason: 'sleep_disabled', force: true })
+        return
+      }
+    }
+    this.changed(this)
+  }
+
+  wake({ reason = 'wake_word', wakeContext = null, force = false } = {}) {
+    if (this.mode !== 'online' || !this.ready || !this.sleeping || this.waking || !this.connection) return false
+    if (!this.wakeEnabled && !force) return false
+    const wakeId = this.createWakeId()
+    this.waking = true
+    this.pendingWakeId = wakeId
+    this.clearWakeTimer()
+    const generation = this.generation
+    this.wakeTimer = setTimeout(() => {
+      this.wakeTimer = null
+      if (generation !== this.generation || !this.waking || this.pendingWakeId !== wakeId) return
+      this.receive({ type: 'session.wake_failed', wake_id: wakeId, code: 'wake_timeout', retryable: true })
+    }, this.wakeTimeoutMs)
+    this.wakeTimer.unref?.()
+    this.connection.send({
+      type: 'session.wake',
+      wake_id: wakeId,
+      reason,
+      ...(wakeContext ? { wake_context: wakeContext } : {}),
+    })
+    try { this.onWaking({ wakeId, reason, wakeContext }) } catch {}
+    this.changed(this)
+    return true
   }
 
   toggleMic() { return this.setMode(this.mode === 'online' ? 'off' : 'online') }
@@ -71,6 +128,11 @@ export class DuetState {
     if (mode === this.mode && !this.suspended) return
     const reason = details.reason || (mode === 'off' ? 'user_off' : 'mode_switch')
     this.mode = mode
+    this.clearWakeTimer()
+    this.sleeping = false
+    this.waking = false
+    this.sleepSupported = false
+    this.pendingWakeId = null
     this.suspended = false
     this.idleSince = null
     if (mode === 'off') this.pending.clear()
@@ -84,18 +146,23 @@ export class DuetState {
     const previous = this.connection
     this.connection = null
     this.ready = false
+    this.clearWakeTimer()
+    this.sleeping = false
+    this.waking = false
+    this.sleepSupported = false
+    this.pendingWakeId = null
     this.sent.clear()
     if (previous) this.retiring = this.retiring.then(() => previous.close(details)).catch(() => {})
     this.changed(this)
     await this.retiring
-    if (generation !== this.generation || this.mode === 'off' || this.suspended) return
+    if (generation !== this.generation || this.mode === 'off') return
     // Remind on every new connection, while deduplicating its compatibility events.
     this.recommendationShown = null
     try {
-      this.connection = this.connect(this.mode, event => {
+      this.connection = this.connect(this.transportMode, event => {
         if (generation !== this.generation) return
         this.receive(event)
-      })
+      }, {...details, desiredMode:this.mode})
     } catch (error) { this.fail(error.message) }
   }
 
@@ -119,8 +186,37 @@ export class DuetState {
       }
     } else if (event.type === 'ready') {
       this.ready = true
+      this.sleepSupported = event.sleepSupported === true
       this.connection?.sendState(this.state)
       this.flush()
+    } else if (event.type === 'session.sleep') {
+      if (this.mode === 'online' && this.ready && !this.sleeping) {
+        this.clearWakeTimer()
+        this.pendingWakeId = null
+        this.waking = false
+        this.sleeping = true
+        try { this.onSleep(event) } catch {}
+      }
+    } else if (event.type === 'session.woken') {
+      if (this.mode === 'online' && this.waking && (!event.wake_id || event.wake_id === this.pendingWakeId)) {
+        this.clearWakeTimer()
+        this.pendingWakeId = null
+        this.waking = false
+        this.sleeping = false
+        try { this.onWoken(event) } catch {}
+      }
+    } else if (event.type === 'session.wake_failed') {
+      if (this.mode === 'online' && this.waking && (!event.wake_id || event.wake_id === this.pendingWakeId)) {
+        this.clearWakeTimer()
+        this.pendingWakeId = null
+        this.waking = false
+        this.notice('暂时无法唤醒语音，请稍后再试。')
+        try { this.onWakeFailed(event) } catch {}
+      }
+    } else if (event.type === 'session.sleep_policy.updated') {
+      if (event.idle_sleep_ms === null || (Number.isInteger(event.idle_sleep_ms) && event.idle_sleep_ms > 0)) {
+        this.idleSleepMs = event.idle_sleep_ms
+      }
     } else if (event.type === 'external_message.done' ||
         (event.type === 'external_message.accepted' && this.connection?.ordinaryOnlineResults)) {
       this.pending.delete(event.message_id)
@@ -190,15 +286,10 @@ export class DuetState {
       this.state = state
       if (this.ready) this.connection?.sendState(state)
     }
-    if (this.mode === 'tts_only' || this.connection?.ordinaryOnlineResults) {
+    if (this.transportMode === 'tts_only' || this.connection?.ordinaryOnlineResults) {
       for (const result of results) {
         if (this.pending.size >= 64) { this.fail('external_message_queue_full'); break }
         this.pending.set(result.message_id, result)
-      }
-      if (this.suspended && (running || this.pending.size)) {
-        this.suspended = false
-        this.idleSince = null
-        void this.replaceConnection()
       }
     }
     this.flush()
@@ -206,7 +297,7 @@ export class DuetState {
   }
 
   flush() {
-    if (!this.ready || (this.mode !== 'tts_only' && !this.connection?.ordinaryOnlineResults)) return
+    if (!this.ready || (this.transportMode !== 'tts_only' && !this.connection?.ordinaryOnlineResults)) return
     // One notification at a time; preserve the next one until generation finishes.
     if (this.sent.size) return
     const result = this.pending.values().next().value
@@ -217,14 +308,7 @@ export class DuetState {
   }
 
   tick() {
-    const idle = this.mode === 'tts_only' && this.hidden && !this.running
-      && !this.pending.size && !this.connection?.playing()
-    if (!idle) { this.idleSince = null; return }
-    this.idleSince ??= this.now()
-    if (!this.suspended && this.now() - this.idleSince >= IDLE_RELEASE_MS) {
-      this.suspended = true
-      void this.replaceConnection({reason:'idle_release'})
-    }
+    // Sleep is cloud-authoritative (session.sleep); broadcast stays connected without idle_release.
   }
 
   async dispose() { await this.setMode('off', {reason:'unmount'}); await this.retiring }

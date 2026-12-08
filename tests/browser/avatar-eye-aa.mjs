@@ -20,7 +20,7 @@ const html=`<!doctype html><style>body{margin:0;background:#223047;color:white;f
 const server=createServer(async(req,res)=>{
  const u=new URL(req.url,'http://local')
  if(u.pathname==='/')return res.end(html.replace("import{mountAvatarRenderer}from'./'+MODE;",`import{mountAvatarRenderer}from'/${u.searchParams.get('mode')}.mjs';window.avatar=mountAvatarRenderer(document.querySelector('#avatar'),{modelURL:'/character.glb',onReady:()=>window.ready=true,onError:e=>window.error=e});`))
- if(u.pathname==='/character.glb')return res.end(await readFile(new URL('assets/avatar/character.glb',root)))
+ if(u.pathname==='/character.glb')return res.end(await readFile(new URL('assets/avatar/desktop/character.glb',root)))
  const mode=u.pathname.slice(1,-4)
  if(bundles[mode]){res.setHeader('content-type','text/javascript');return res.end(bundles[mode])}
  res.writeHead(404);res.end()

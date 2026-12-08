@@ -1,4 +1,6 @@
 /** Explicit public asset inventory. Host code and configuration are never served. */
+import { readFileSync } from 'node:fs'
+const wakeManifest = JSON.parse(readFileSync(new URL('../../assets/wake/manifest.json', import.meta.url), 'utf8'))
 const modules = {
   state: 'shared/state', catalog: 'shared/catalog',
   diagnostics: 'shared/diagnostics',
@@ -31,6 +33,9 @@ const modules = {
   agent_tool_views: 'client/agent-tool-views',
   avatar_surface: 'shared/avatar-surface', avatar_surfaces: 'client/avatar-surfaces',
   input_effect: 'client/input-effect',
+  wake_engine: 'client/wake-engine', wake_capture: 'client/wake-capture',
+  wake_settings: 'client/wake-settings', wake_promo: 'client/wake-promo', wake_preferences: 'shared/wake-preferences',
+  wake_phonemes: 'shared/wake-phonemes',
 }
 const aliases = {
   state: 'DuetState as VoiceState', audio: 'DuetAudio as VoiceAudio',
@@ -38,11 +43,23 @@ const aliases = {
 }
 const publicModules = new Set(Object.values(modules))
 
-export function publicAsset(pathname) {
+export function publicAsset(pathname, search = '') {
+  if (pathname === '/duet/assets/client/wake-worker.js') return {
+    url:new URL('../client/wake-worker.js',import.meta.url), contentType:'text/javascript; charset=utf-8', cacheControl:'no-store',
+  }
+  if (pathname.startsWith('/duet/wake/')) {
+    const name = pathname.slice('/duet/wake/'.length)
+    if (name !== 'manifest.json' && !Object.hasOwn(wakeManifest.files,name)) return null
+    const type = name.endsWith('.json') ? 'application/json' : name.endsWith('.js') ? 'text/javascript'
+      : name.endsWith('.wasm') ? 'application/wasm' : 'application/octet-stream'
+    const versioned = new URLSearchParams(search).get('v') === wakeManifest.files[name] && name !== 'manifest.json'
+    return {url:new URL(`../../assets/wake/${name}`,import.meta.url),contentType:type,
+      cacheControl:versioned ? 'private, max-age=31536000, immutable' : 'no-store'}
+  }
   const avatar = { '/duet/avatar/renderer.mjs':['renderer.mjs','text/javascript; charset=utf-8'],
     '/duet/avatar/character.glb':['character.glb','model/gltf-binary'],
     '/duet/avatar/portrait.png':['portrait.png','image/png'] }[pathname]
-  if (avatar) return {url:new URL(`../../assets/avatar/${avatar[0]}`,import.meta.url),contentType:avatar[1],
+  if (avatar) return {url:new URL(`../../assets/avatar/desktop/${avatar[0]}`,import.meta.url),contentType:avatar[1],
     cacheControl:avatar[0].endsWith('.mjs')?'no-store':'private, max-age=3600'}
   const modern = pathname.match(/^\/duet\/assets\/(client|shared)\/([a-z-]+)\.mjs$/)
   if (modern && publicModules.has(`${modern[1]}/${modern[2]}`)) {

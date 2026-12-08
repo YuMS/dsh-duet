@@ -1,5 +1,5 @@
 /** A brief, non-modal invitation after the microphone is actually ready. */
-import {normalizeGuidance} from '../shared/connection-guidance.mjs?v=0.3.5'
+import {normalizeGuidance} from '../shared/connection-guidance.mjs?v=0.4.0'
 import {AGENT_WORKSPACE_NOTICE,agentEntryReminder} from '../shared/work-mode.mjs'
 export function mountConnectionHint(controls, { duration = 8000, onShown = ()=>{}, onSettings = ()=>{} } = {}) {
   const hint = document.createElement('div')
@@ -27,7 +27,7 @@ export function mountConnectionHint(controls, { duration = 8000, onShown = ()=>{
   hint.append(arrow)
   // A body-level overlay escapes the sidebar's overflow and stacking context.
   document.body.append(hint)
-  let wasReady = false, timer, disposed = false
+  let wasReady = false, shownConnectionId = null, timer, disposed = false
   const position = () => {
     if (hint.hidden || disposed) return
     if (!controls.isConnected) { hide(); return }
@@ -53,11 +53,14 @@ export function mountConnectionHint(controls, { duration = 8000, onShown = ()=>{
   observer.observe(controls)
   return {
     dismiss: hide,
-    update({ mode, ready, teaching = false, guidance, workMode, connectionId }) {
+    update({ mode, ready, sleeping = false, teaching = false, alreadyShown = false, guidance, workMode, connectionId }) {
       if (disposed) return
-      const active = mode === 'online' && ready
+      const connected = mode === 'online' && ready
+      const active = connected && !sleeping
       if (!active || teaching) hide()
-      if (active && !wasReady && !teaching) {
+      if (alreadyShown && connectionId) shownConnectionId = connectionId
+      const seen = Boolean(alreadyShown || (connectionId && shownConnectionId === connectionId))
+      if (active && !wasReady && !teaching && !seen) {
         const actual=normalizeGuidance(guidance)
         text.textContent=actual.text
         reminder.hidden=workMode!=='agent'||!agentEntryReminder(connectionId)
@@ -68,9 +71,11 @@ export function mountConnectionHint(controls, { duration = 8000, onShown = ()=>{
         position()
         clearTimeout(timer)
         timer = setTimeout(hide, reminder.hidden ? duration : Math.max(duration,20000))
+        if (connectionId) shownConnectionId = connectionId
         try{onShown(actual)}catch{ /* Diagnostics must never break the tooltip. */ }
       }
-      wasReady = active
+      if (connected && sleeping && connectionId) shownConnectionId = connectionId
+      wasReady = connected ? (wasReady || active || sleeping) : false
     },
     dispose() {
       disposed = true

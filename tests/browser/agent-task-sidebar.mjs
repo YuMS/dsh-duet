@@ -61,6 +61,15 @@ try{
  await expanded.hover()
  await p.waitForTimeout(180)
  assert.equal(await expanded.count(),1,'pointer can cross from the compact card to its detail')
+ // Live progress updates while hovering keep detail open, sync its text, and reuse the compact button.
+ await p.evaluate(()=>{
+   window.compactBeforeLive=document.querySelector('[data-task-list] button')
+   frame.rows[0].progress='Pwsh - Re-render green version preview'
+   panel.update(frame,false)
+ })
+ assert.equal(await expanded.count(),1,'live progress update must keep hovered detail open')
+ assert.equal(await expanded.locator('[data-task-progress]').innerText(),'Pwsh - Re-render green version preview')
+ assert.equal(await p.evaluate(()=>compactBeforeLive===document.querySelector('[data-task-list] button')),true,'compact button must be updated in place')
  await p.keyboard.press('Escape')
  assert.equal(await expanded.count(),0)
  assert.equal(await compact.evaluate(e=>getComputedStyle(e).opacity),'1','compact card returns after closing')

@@ -1,5 +1,18 @@
 /** Only structural connection diagnostics may leave the user's DSH. */
 export const DIAGNOSTICS_PROTOCOL = 'client_diagnostics_v1'
+export const CONNECTION_ATTEMPT_PROTOCOL = 'duet_connection_attempt_v1'
+export function diagnosticFailure(error, phase = 'opening') {
+  const message = typeof error === 'string' ? error : error?.message || ''
+  const code = /cannot get property .*without inject|dependencies_unavailable/.test(message)
+    ? 'dsh_dependency_unavailable'
+    : /^[a-z][a-z0-9_]{0,63}$/.test(message) ? message
+      : phase === 'agent_prepare' ? 'agent_initialization_failed' : 'voice_initialization_failed'
+  return {code, phase, ...(error?.name ? {name:error.name} : {})}
+}
+export function isConnectionFailure(row) {
+  return /failed|error$/.test(row?.event || '') || row?.reason === 'error' ||
+    (row?.event === 'browser.ws_closed' && row.was_clean === false)
+}
 export function releaseVersion(value) {
   return typeof value === 'string' && value.length <= 64 && /^\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?$/.test(value) ? value : ''
 }
@@ -27,6 +40,7 @@ export function browserOperatingSystem(nav = globalThis.navigator) {
   return 'unknown'
 }
 const events = new Set([
+  'browser.avatar_state',
   'browser.connection_start', 'browser.connection_close', 'browser.pagehide',
   'browser.audio_prepare_started', 'browser.audio_prepare_failed', 'browser.audio_ready',
   'browser.microphone_started', 'browser.microphone_granted', 'browser.microphone_failed',
@@ -34,12 +48,16 @@ const events = new Set([
   'browser.server_error', 'browser.message_failed', 'browser.ws_closed', 'browser.ws_error',
   'browser.open_failed', 'proxy.failed', 'proxy.handshake_failed', 'proxy.upstream_closed',
   'proxy.browser_closed', 'proxy.first_input_audio',
+  'browser.interaction_sleep', 'browser.wake_detected', 'browser.wake_woken', 'browser.wake_failed',
 ])
 const reasons = new Set(['user_off', 'mode_switch', 'idle_release', 'page_unload', 'unmount', 'error', 'reconnect', 'settings_changed', 'unknown'])
 const names = new Set(['NotAllowedError', 'NotFoundError', 'NotReadableError', 'OverconstrainedError', 'SecurityError', 'AbortError', 'InvalidStateError', 'NotSupportedError', 'TypeError', 'Error'])
 export function diagnosticPayload(value) {
   if (!value || !events.has(value.event)) return null
   const out = { event: value.event }
+  const avatar = avatarSnapshot(value.avatar_state)
+  if (avatar) out.avatar_state = avatar
+  if (typeof value.voice_session_id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value.voice_session_id)) out.voice_session_id = value.voice_session_id
   for (const key of ['client_os', 'host_os']) if (value[key] !== undefined) out[key] = operatingSystem(value[key])
   for (const key of ['event_id', 'client_trace_id', 'page_id']) if (typeof value[key] === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(value[key])) out[key] = value[key]
   for (const key of ['plugin_version', 'host_version', 'dsh_version']) if (releaseVersion(value[key])) out[key] = value[key]
@@ -53,7 +71,17 @@ export function diagnosticPayload(value) {
   for (const key of ['mode', 'mode_to']) if (['off', 'online', 'tts_only'].includes(value[key])) out[key] = value[key]
   if (['running', 'suspended', 'closed', 'interrupted'].includes(value.context_state)) out.context_state = value.context_state
   if (['visible', 'hidden'].includes(value.visibility)) out.visibility = value.visibility
-  if (['permission', 'capture', 'audio_context', 'opening'].includes(value.phase)) out.phase = value.phase
+  if (['permission', 'capture', 'audio_context', 'opening', 'configuration', 'agent_prepare', 'upstream_connect'].includes(value.phase)) out.phase = value.phase
   if (typeof value.was_clean === 'boolean') out.was_clean = value.was_clean
   return out
+}
+
+/** Session-scoped evidence; never include window titles, task content or geometry. */
+export function avatarSnapshot(value) {
+  if (!value || value.protocol !== 'avatar_voice_v1' ||
+      !Number.isSafeInteger(value.sequence) || value.sequence < 0 || value.sequence > 1000000 ||
+      typeof value.enabled !== 'boolean' || ![true, false, null].includes(value.visible) ||
+      !['off','web','desktop','connecting','recovering','fallback','other','unavailable','unknown'].includes(value.presentation)) return null
+  return {protocol:'avatar_voice_v1', sequence:value.sequence, enabled:value.enabled,
+    visible:value.visible, presentation:value.presentation}
 }

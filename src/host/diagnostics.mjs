@@ -2,7 +2,15 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync, readdirSync, lstatSync, readFileSync, writeFileSync, renameSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { duetHome } from './storage-paths.mjs'
-import { diagnosticPayload, DIAGNOSTICS_PROTOCOL } from '../shared/diagnostics.mjs'
+import { diagnosticPayload, DIAGNOSTICS_PROTOCOL, CONNECTION_ATTEMPT_PROTOCOL, isConnectionFailure } from '../shared/diagnostics.mjs'
+
+function connectionAttempt(metadata, started_at) {
+  const row = diagnosticPayload({...metadata,event:'browser.connection_start'})
+  if (!row?.client_trace_id || !row.page_id || !['online','tts_only'].includes(row.mode) ||
+      typeof started_at !== 'string' || !/^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(started_at) || !Number.isFinite(Date.parse(started_at))) return null
+  const {event, ...client} = row
+  return {protocol:CONNECTION_ATTEMPT_PROTOCOL, started_at, ...client}
+}
 
 const TTL = 6 * 60 * 60 * 1000
 // Cordis can reload an entry (including its module graph) without exiting Node.
@@ -65,11 +73,13 @@ export class DiagnosticOutbox {
           const url = new URL(value.target)
           if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password ||
               url.pathname !== '/client-diagnostics' || url.search || url.hash ||
-              typeof value.ticket !== 'string' || value.ticket.length > 4096 ||
+              (!(typeof value.ticket === 'string' && value.ticket.length <= 4096) &&
+               !(value.attempt?.protocol === CONNECTION_ATTEMPT_PROTOCOL && connectionAttempt(value.attempt,value.attempt.started_at))) ||
               typeof value.authorization !== 'string' || value.authorization.length > 8192 ||
               !Array.isArray(value.pending) || value.pending.length > 96) throw Error('invalid_outbox')
           const d = new ConnectionDiagnostics({}, fetcher, this)
           d.id = name.slice(0, -5); d.target = value.target; d.ticket = value.ticket
+          d.attempt = value.attempt ? connectionAttempt(value.attempt,value.attempt.started_at) : undefined
           d.authorization = value.authorization; d.expires = value.expires
           // Reapply the whitelist while retaining the original idempotency ID and sequence.
           d.pending = value.pending.map(r => ({...diagnosticPayload(r), sequence:r.sequence}))
@@ -96,7 +106,7 @@ export class DiagnosticOutbox {
       if (readdirSync(this.root).filter(n => n.endsWith('.json')).length >= 128) {
         try { lstatSync(path) } catch { return }
       }
-      const body = JSON.stringify({target:d.target, ticket:d.ticket, authorization:d.authorization || '',
+      const body = JSON.stringify({target:d.target, ticket:d.ticket, attempt:d.attempt, authorization:d.authorization || '',
         expires:d.expires, pending:d.pending, owner_pid:process.pid})
       if (Buffer.byteLength(body) > 65536) return
       temp = path + '.' + randomUUID() + '.tmp'
@@ -118,12 +128,25 @@ export class ConnectionDiagnostics {
     this.metadata = metadata; this.fetcher = fetcher
     this.pending = []; this.seen = new Set(); this.count = 0; this.attempts = 0
     this.outbox = outbox; this.id = randomUUID(); this.expires = (outbox?.now() ?? Date.now()) + TTL
+    this.startedAt = new Date(outbox?.now() ?? Date.now()).toISOString()
+  }
+  arm(config, endpoint) {
+    if (this.target) return
+    const url = new URL(endpoint)
+    if (!['ws:', 'wss:'].includes(url.protocol) || url.username || url.password) return
+    url.protocol = url.protocol === 'wss:' ? 'https:' : 'http:'
+    url.pathname = '/client-diagnostics'; url.search = ''; url.hash = ''
+    this.fallback = {target:url.href, authorization:config.authorization || ''}
   }
   add(value) {
     const row = diagnosticPayload({...value, ...this.metadata, event_id: value.event_id || randomUUID()})
     if (!row) return false
     if (this.seen.has(row.event_id)) return true
     if (this.count >= 96) return false
+    if (!this.target && this.fallback && isConnectionFailure(row)) {
+      const attempt = connectionAttempt(this.metadata,this.startedAt)
+      if (attempt) { Object.assign(this,this.fallback); this.attempt = attempt }
+    }
     const terminal = /close|failed|error|pagehide/.test(row.event)
     if (!terminal && this.count >= 80) return false // Reserve room for the actual ending.
     const now = this.outbox?.now() ?? Date.now()
@@ -164,7 +187,7 @@ export class ConnectionDiagnostics {
     try {
       const response = await this.fetcher(this.target, { method: 'POST', redirect: 'error',
         headers: {'Content-Type':'application/json', ...(this.authorization ? {Authorization:this.authorization} : {})},
-        body: JSON.stringify({protocol:DIAGNOSTICS_PROTOCOL, ticket:this.ticket, events:rows}),
+        body: JSON.stringify({protocol:DIAGNOSTICS_PROTOCOL, ticket:this.ticket, attempt:this.attempt, events:rows}),
         signal: this.controller.signal })
       if ([400, 401, 403, 413].includes(response.status)) {
         await response.body?.cancel(); this.pending = []; return

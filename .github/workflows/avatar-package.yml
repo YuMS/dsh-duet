@@ -36,7 +36,7 @@ jobs:
       - uses: pnpm/action-setup@v4
         with:
           version: '11.7.0'
-      - run: pnpm --dir vendor/dsh-duet-superagent install --frozen-lockfile && pnpm --dir vendor/dsh-duet-superagent run check
+      - run: pnpm --dir vendor/dsh-duet-superagent install --frozen-lockfile && pnpm --dir vendor/dsh-duet-superagent run build
       - run: npm ci
       - run: node scripts/prepare-avatar-assets.mjs
       - run: npm run build:avatar
@@ -70,7 +70,7 @@ jobs:
       - uses: pnpm/action-setup@v4
         with:
           version: '11.7.0'
-      - run: pnpm --dir vendor/dsh-duet-superagent install --frozen-lockfile && pnpm --dir vendor/dsh-duet-superagent run check
+      - run: pnpm --dir vendor/dsh-duet-superagent install --frozen-lockfile && pnpm --dir vendor/dsh-duet-superagent run typecheck && pnpm --dir vendor/dsh-duet-superagent run build
       - run: npm ci
       - run: node scripts/prepare-avatar-assets.mjs
       - run: npm run build:avatar

@@ -1,0 +1,44 @@
+{
+  "version": "sherpa-onnx-v1.12.20-zh-en-3M-20251220",
+  "files": {
+    "pronunciations.json": "aff0c7831bde7d4539f368b2ca3ce4898083d9ea746c1453639e9b34506a7c7d",
+    "vendor/sherpa-onnx-kws.js": "4605aa1e7049c15cd4eed8c81ab15ecccad4500589e9c743b8fd6ae030cacc47",
+    "vendor/sherpa-onnx-wasm-kws-main.js": "3c2ea7b14d43cbe1a236b1e046f37b56e9f47b1695ef73778e19a18c4847f53f",
+    "vendor/sherpa-onnx-wasm-kws-main.wasm": "f854562daa7231e342381f7130f9aceed2827206403ed1d246b868fc3214cc7b"
+  },
+  "model": {
+    "id": "sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20",
+    "license": "Apache-2.0",
+    "precision": "fp32",
+    "mirrors": {
+      "modelscope": "https://modelscope.cn/models/pkufool/icefall-kws-zipformer-zh-en-3M-2025-12-20/resolve/master/",
+      "githubArchive": "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20.tar.bz2"
+    },
+    "files": {
+      "encoder.onnx": {
+        "modelscopePath": "onnx/encoder-epoch-13-avg-2-chunk-16-left-64.onnx",
+        "githubPath": "sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20/encoder-epoch-13-avg-2-chunk-16-left-64.onnx",
+        "bytes": 11976272,
+        "sha256": "540ff509ed89bd22afe04bf7049a54bb1c95c6d8a18742ea9691910cdb5f859e"
+      },
+      "decoder.onnx": {
+        "modelscopePath": "onnx/decoder-epoch-13-avg-2-chunk-16-left-64.onnx",
+        "githubPath": "sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20/decoder-epoch-13-avg-2-chunk-16-left-64.onnx",
+        "bytes": 759829,
+        "sha256": "63a22dd60f40fff082ac3e09afa507f6787da36df76ded2fbe145fa233e22c21"
+      },
+      "joiner.onnx": {
+        "modelscopePath": "onnx/joiner-epoch-13-avg-2-chunk-16-left-64.onnx",
+        "githubPath": "sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20/joiner-epoch-13-avg-2-chunk-16-left-64.onnx",
+        "bytes": 338154,
+        "sha256": "76f7a24ed0c08633af14b2ee377f747af880d3b65eeba2cd3f31f3380fb73e8d"
+      },
+      "tokens.txt": {
+        "modelscopePath": "data/lang_phone/tokens.txt",
+        "githubPath": "sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20/tokens.txt",
+        "bytes": 1928,
+        "sha256": "2d3f32311f9b692b964da3c90e830258d3e78e013cb0c992dbfb15cd5a1a71b0"
+      }
+    }
+  }
+}

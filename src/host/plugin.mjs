@@ -26,6 +26,8 @@ import { duetEnv } from './environment.mjs'
 import { EndpointDiscovery } from './endpoint-discovery.mjs'
 import { StopTasks } from './stop-task.mjs'
 import { DuetVoices } from './voices.mjs'
+import { WakeModelManager } from './wake-model.mjs'
+import { TaskActivityTracker } from './task-activity.mjs'
 
 const ROUTE = '/duplex-control'
 const PAGE_ROUTE = '/duet'
@@ -228,6 +230,9 @@ export function apply(ctx, options = {}) {
   voice.workMode = () => settings.public().work_mode
   voice.workPolicy = () => effectiveWorkPolicy(settings.public(),workPolicy.current)
   voice.agentService = () => ctx.get('duetAgent')
+  const taskActivity = new TaskActivityTracker(ctx)
+  ctx.effect(() => () => taskActivity.dispose())
+  voice.taskActivity = taskActivity
   const audit = new DuetTrace({ kind: 'host', plugin_version: PLUGIN_VERSION, pid: process.pid },
     { ...options.traceOptions, secrets: [voice.authorization] })
   ctx.effect(() => () => { void audit.close({ reason: 'plugin_dispose' }) })
@@ -248,6 +253,8 @@ export function apply(ctx, options = {}) {
   const feedback = new FeedbackService(feedbackStore)
   const avatarActivity = new AvatarActivityOutbox(()=>discovery.effective(), options.avatarActivityOptions)
   ctx.effect(()=>()=>avatarActivity.close())
+  const wakeModel = new WakeModelManager(options.wakeModelOptions)
+  ctx.effect(() => () => wakeModel.close())
   let duetProxy
   ctx.effect(() => { duetProxy = registerDuetProxy(ctx, voice, feedback, () => true, discovery); return duetProxy })
 
@@ -491,6 +498,7 @@ export function apply(ctx, options = {}) {
   }
 
   ctx.on('session/event', (session, event) => {
+    if (session?.header?.origin === 'subagent' || (session?.header?.delegationDepth ?? 0) > 0) return
     if (['turn/start', 'turn/end', 'user/message'].includes(event.type)) syncFeed?.changed()
     if (['turn/start', 'turn/end', 'user/message'].includes(event.type)) {
       audit.event('dsh.session_event', { session_id: session.id, event })
@@ -634,6 +642,27 @@ export function apply(ctx, options = {}) {
         sendJson(res,invalid?400:code==='feedback_session_unavailable'?409:503,
           {persisted:false,error_code:invalid?code:code==='feedback_session_unavailable'?code:'feedback_unavailable'})
       }
+      return
+    }
+    if (pathname === `${ROUTE}/api/wake/model` && req.method === 'GET') {
+      const rejection = requestRejection(ctx, req, peer)
+      if (rejection) { sendError(res, rejection, 'DSH connection required'); return }
+      sendJson(res, 200, await wakeModel.status())
+      return
+    }
+    if (pathname === `${ROUTE}/api/wake/model/download` && req.method === 'POST') {
+      const rejection = requestRejection(ctx, req, peer)
+      if (rejection) { sendError(res, rejection, 'DSH connection required'); return }
+      if (!identityWriteAllowed(req)) { sendError(res, 403, 'same-origin wake model request required'); return }
+      const status = await wakeModel.download()
+      sendJson(res, status.ready ? 200 : 202, status)
+      return
+    }
+    if (pathname === `${ROUTE}/api/wake/model/cancel` && req.method === 'POST') {
+      const rejection = requestRejection(ctx, req, peer)
+      if (rejection) { sendError(res, rejection, 'DSH connection required'); return }
+      if (!identityWriteAllowed(req)) { sendError(res, 403, 'same-origin wake model request required'); return }
+      sendJson(res, 200, wakeModel.cancel())
       return
     }
     if (req.method === 'POST' && pathname === `${ROUTE}/api/voice/diagnostic`) {
@@ -1330,10 +1359,19 @@ export function apply(ctx, options = {}) {
         res.end(body)
         return
       }
-      const asset = publicAsset(pathname)
+      if (req.method === 'GET' && pathname.startsWith('/duet/wake/model/')) {
+        const fileName = pathname.slice('/duet/wake/model/'.length)
+        const resolved = await wakeModel.resolveModelFile(fileName, new URL(req.url || '/', 'http://localhost').search)
+        if (!resolved) { sendError(res, 404, 'wake model not found'); return }
+        const body = await readFile(resolved.path)
+        res.writeHead(200, { 'content-type': resolved.contentType, 'cache-control': resolved.cacheControl, 'content-length': body.length })
+        res.end(body)
+        return
+      }
+      const asset = publicAsset(pathname, new URL(req.url || '/', 'http://localhost').search)
       if (req.method === 'GET' && asset) {
         const body = asset.body ?? await readFile(asset.url)
-        res.writeHead(200, { 'content-type': asset.contentType || 'text/javascript; charset=utf-8', 'cache-control': asset.cacheControl || (asset.contentType ? 'private, max-age=3600' : 'no-store') })
+        res.writeHead(200, { 'content-type': asset.contentType || 'text/javascript; charset=utf-8', 'cache-control': asset.cacheControl || (asset.contentType ? 'private, max-age=3600' : 'no-store'), 'content-length': Buffer.byteLength(body) })
         res.end(body)
         return
       }

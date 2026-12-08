@@ -10,7 +10,7 @@ import {AvatarActivityClock,avatarGeometry} from '../shared/avatar-activity.mjs'
 import {sidebarBounds} from './sidebar-layout.mjs'
 
 /** Page-bound presentation. The native helper cannot acquire its own voice session. */
-export function mountAvatar({controls, audio, state, notice, requestMode, onSurfaceAction=()=>{}, onMenuAction=()=>{}, focusedSession=()=>null}) {
+export function mountAvatar({controls, audio, state, notice, requestMode, requestWake=()=>{}, onSurfaceAction=()=>{}, onMenuAction=()=>{}, onStateChange=()=>{}, focusedSession=()=>null}) {
   let dead=false,renderer,root,stage,caption,ws,native=false,epoch=0,loading=false,lastState='',timer
   let prefs=avatarPreferences()
   const closeConfirmation=avatarCloseConfirmation({floating:true,origin:'page',anchor:()=>controls()})
@@ -18,6 +18,11 @@ export function mountAvatar({controls, audio, state, notice, requestMode, onSurf
   let menu,localState,lastNotice,retryTimer,connectTimer,reconnect,retryCount=0,presentationMode='off'
   let desktopPosition=null,activityStartTimer
   let taskCards=false
+  const snapshot=()=>({enabled:prefs.enabled,presentation:presentationMode,
+    visible:!prefs.enabled?false:native?true:root?.dataset.ready==='true'
+      ?!root.hidden&&document.visibilityState!=='hidden':presentationMode==='other'?null:false})
+  let lastSnapshot=''
+  const reportState=()=>{const value=snapshot(),key=JSON.stringify(value);if(key!==lastSnapshot){lastSnapshot=key;onStateChange(value)}}
   const activity=new AvatarActivityClock({snapshot:()=>{
     const p=noticePreferences(),r=root?.getBoundingClientRect(),screen=window.screen
     const position=native?desktopPosition:r?avatarGeometry({space:'viewport_css',total_resolution:{width:screen.width,height:screen.height},viewport_resolution:{width:innerWidth,height:innerHeight},avatar_position:{x:r.x,y:r.y,width:r.width,height:r.height}}):null
@@ -26,7 +31,7 @@ export function mountAvatar({controls, audio, state, notice, requestMode, onSurf
   const activityTimer=setInterval(()=>activity.tick(),30000)
   const pagehide=()=>{clearTimeout(activityStartTimer);activityStartTimer=null;activity.stop('pagehide')}
   window.addEventListener('pagehide',pagehide)
-  const publishPresentation=mode=>{presentationMode=mode;channel?.postMessage({type:'presentation',mode});window.dispatchEvent(new Event('duet:avatar-presentation'))}
+  const publishPresentation=mode=>{presentationMode=mode;channel?.postMessage({type:'presentation',mode});window.dispatchEvent(new Event('duet:avatar-presentation'));reportState()}
   const ownerKind=location.protocol==='dsh-app:'?'desktop':/Edg\//.test(navigator.userAgent)?'edge':/Firefox\//.test(navigator.userAgent)?'firefox':/Chrome\//.test(navigator.userAgent)?'chrome':/Safari\//.test(navigator.userAgent)?'safari':'browser'
   const rememberOwner=()=>{if(native&&document.visibilityState==='visible'&&document.hasFocus())send({type:'owner_focus'})}
   window.addEventListener('focus',rememberOwner)
@@ -45,7 +50,7 @@ export function mountAvatar({controls, audio, state, notice, requestMode, onSurf
   const send=frame=>{if(ws?.readyState===1&&ws.bufferedAmount<16000){ws.send(JSON.stringify(frame));return true}return false}
   const frame=()=>{
     const s=state(),sample=audio.avatarSample?.() || {rms:0,viseme:'A',utterance:''}
-    return {type:'frame',mode:s.mode,ready:s.ready===true,size:prefs.size,rms:sample.rms,viseme:sample.viseme,utterance:sample.utterance,text:sample.text||''}
+    return {type:'frame',mode:s.mode,ready:s.ready===true,sleeping:s.sleeping===true,waking:s.waking===true,size:prefs.size,rms:sample.rms,viseme:sample.viseme,utterance:sample.utterance,text:sample.text||''}
   }
   const place=()=>{
     if(!root)return
@@ -53,6 +58,7 @@ export function mountAvatar({controls, audio, state, notice, requestMode, onSurf
     root.toggleAttribute('data-duet-task-layout',taskLayout)
     const c=controls(),r=c?.getBoundingClientRect()
     root.hidden=!r||c.dataset.compact==='true'
+    reportState()
     // Insert a sibling between DSH's scrollable workspace region and its footer.
     // Never insert inside a session row or clear/reparent anything owned by DSH.
     const list=c?.closest('[data-slot="sidebar"]')?.querySelector('[data-slot="sidebar.workspaces"]')
@@ -110,9 +116,10 @@ export function mountAvatar({controls, audio, state, notice, requestMode, onSurf
       viewport.style.pointerEvents='auto';viewport.tabIndex=0;viewport.setAttribute('aria-label','duet 形象，右键打开菜单')
       menu=mountAvatarMenu({anchor:()=>root,send:onMenuAction})
       viewport.oncontextmenu=e=>menu.open(e)
+      viewport.onclick=()=>{const s=state();if(s.mode==='online'&&s.sleeping&&!s.waking)requestWake()}
       viewport.onkeydown=e=>{if(e.key==='ContextMenu'||e.key==='F10'&&e.shiftKey)menu.open(e)}
       if(localState)menu.update(localState)
-      renderer=mountAvatarRenderer(viewport,{modelURL:'/duet/avatar/character.glb?v=4d39cf66',onReady:()=>{if(!dead&&ticket===epoch&&root){root.dataset.ready='true';activity.start('web')}},onError:()=>{activity.stop('unavailable');publishPresentation('unavailable');notice('3D 形象暂不可用，可在设置中关闭。')}})
+      renderer=mountAvatarRenderer(viewport,{modelURL:`/duet/avatar/character.glb?v=${PLUGIN_VERSION}`,onReady:()=>{if(!dead&&ticket===epoch&&root){root.dataset.ready='true';activity.start('web');reportState()}},onError:()=>{if(root)delete root.dataset.ready;activity.stop('unavailable');publishPresentation('unavailable');notice('3D 形象暂不可用，可在设置中关闭。')}})
     }catch{root?.remove();root=null;publishPresentation('unavailable');notice('3D 形象暂不可用，语音功能不受影响。')}
     finally{if(ticket===epoch)loading=false}
   }
@@ -163,6 +170,7 @@ export function mountAvatar({controls, audio, state, notice, requestMode, onSurf
             else if(value.type==='avatar_geometry'){desktopPosition=avatarGeometry(value.position);if(activityStartTimer&&native&&desktopPosition){clearTimeout(activityStartTimer);activityStartTimer=null;activity.start('desktop')}}
             else if(value.type==='fallback')fallback(value.reason)
             else if(value.type==='mode')requestMode(value.mode)
+            else if(value.type==='wake')requestWake()
             else if(value.type==='surface_action'&&native)onSurfaceAction(value)
             else if(value.type==='menu_action'&&native)onMenuAction(value)
             else if(value.type==='size' && Object.hasOwn(AVATAR_SIZES,value.size))setSize(value.size)
@@ -176,7 +184,7 @@ export function mountAvatar({controls, audio, state, notice, requestMode, onSurf
     reconnect=()=>{if(!ws)connect();else send({type:'alive'})}
     if(forceWebOnly||prefs.webOnly){reconnect=null;publishPresentation('web');void web(ticket)}
     else{publishPresentation('connecting');connect()}
-    let lastPing=0,lastFrame=0
+    let lastPing=0,lastFrame=0,lastWebPlaceKey=''
     timer=setInterval(()=>{
       if(dead||ticket!==epoch)return
       const now=Date.now()
@@ -187,8 +195,12 @@ export function mountAvatar({controls, audio, state, notice, requestMode, onSurf
       const value=frame(),summary=JSON.stringify(value)
       if(renderer){
         renderer.update(value)
+        const captionChanged=caption.textContent!==value.text||caption.hidden===Boolean(value.text)
         if(caption.textContent!==value.text)caption.textContent=value.text
-        caption.hidden=!value.text;root.querySelector('[data-duet-caption-tail]').hidden=!value.text;place()
+        caption.hidden=!value.text;root.querySelector('[data-duet-caption-tail]').hidden=!value.text
+        const c=controls(),r=c?.getBoundingClientRect()
+        const placeKey=`${c?.dataset.compact||''}|${r?`${Math.round(r.left)},${Math.round(r.top)},${Math.round(r.width)}`:''}|${innerWidth}x${innerHeight}|${prefs.size}|${taskCards}`
+        if(captionChanged||placeKey!==lastWebPlaceKey){lastWebPlaceKey=placeKey;place()}
       }
       // Active speech at 20 Hz; idle state at 1 Hz. No PCM or microphone data.
       if(native&&(summary!==lastState||now-lastFrame>=1000)){send(value);lastState=summary;lastFrame=now}
@@ -211,7 +223,7 @@ export function mountAvatar({controls, audio, state, notice, requestMode, onSurf
     catch{notice('形象大小未保存，请检查浏览器存储权限。')}
   }
   window.addEventListener('storage',changed)
-  const resume=()=>{if(document.visibilityState==='visible'){reconnect?.();if(native)activity.start('desktop');else if(root?.dataset.ready==='true')activity.start('web')}}
+  const resume=()=>{if(document.visibilityState==='visible'){reconnect?.();if(native)activity.start('desktop');else if(root?.dataset.ready==='true')activity.start('web')}reportState()}
   window.addEventListener('online',resume);window.addEventListener('pageshow',resume);window.addEventListener('focus',resume)
   document.addEventListener('visibilitychange',resume)
   if(channel)channel.onmessage=e=>{
@@ -226,6 +238,7 @@ export function mountAvatar({controls, audio, state, notice, requestMode, onSurf
     .then(r=>r.ok?r.json():{}).then(config=>{forceWebOnly=config.avatar?.web_only===true})
     .catch(()=>{}).finally(()=>{clearTimeout(configTimeout);configLoaded=true;if(!dead)start()})
   return {
+    snapshot,
     presentation(){return {native,mode:presentationMode,anchor:root&&!root.hidden?root:null,
       taskLayout(value){const next=value===true&&location.protocol!=='dsh-app:'&&!native;if(next!==taskCards){taskCards=next;place()}}}},
     surface(value){return native&&send(value)},

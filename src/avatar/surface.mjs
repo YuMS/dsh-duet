@@ -24,12 +24,33 @@ export function mountCompanionSurface(root,{send,changed}) {
         const tag=n.kind==='break'?'br':n.kind==='heading'?'h3':n.kind==='button'?'button':n.kind==='checkbox'?'input':'span'
         const e=element(n.action||'node'+index,tag)
         if(n.taskState)e.dataset.taskState=n.taskState;else delete e.dataset.taskState
-        if(n.countdown!==undefined){
-          let copy=e.querySelector('[data-task-copy]'),count=e.querySelector('[data-task-countdown-label]')
-          if(!copy||!count){copy=document.createElement('span');copy.dataset.taskCopy='';count=document.createElement('small');count.dataset.taskCountdownLabel='';e.replaceChildren(copy,count)}
-          copy.textContent=n.text;copy.style.cssText='min-width:0;white-space:pre-line;overflow-wrap:anywhere'
-          count.textContent=`${n.countdown}s 后消失`;count.style.cssText='margin-left:auto;flex-shrink:0;color:#737b85;font:400 10px/1.4 system-ui;white-space:nowrap'
-        }else if(e.textContent!==n.text||e.querySelector('[data-task-countdown-label]'))e.textContent=n.text
+        if(n.kind==='button'&&n.taskState){
+          const nl=n.text.indexOf('\n')
+          const titleText=nl>=0?n.text.slice(0,nl):n.text
+          const progressText=nl>=0?n.text.slice(nl+1).trim():''
+          let copy=e.querySelector(':scope > [data-task-copy]')
+          let nameEl=copy?.querySelector('[data-task-name]'),progressEl=copy?.querySelector('[data-task-progress]')
+          if(!copy||!nameEl||!progressEl){
+            copy=document.createElement('span');copy.dataset.taskCopy=''
+            nameEl=document.createElement('span');nameEl.dataset.taskName=''
+            progressEl=document.createElement('small');progressEl.dataset.taskProgress=''
+            copy.append(nameEl,progressEl)
+            e.replaceChildren(copy)
+          }
+          if(nameEl.textContent!==titleText)nameEl.textContent=titleText
+          if(progressEl.textContent!==progressText)progressEl.textContent=progressText
+          progressEl.hidden=!progressText
+          let count=e.querySelector(':scope > [data-task-countdown-label]')
+          if(n.countdown!==undefined){
+            if(!count){
+              count=document.createElement('small');count.dataset.taskCountdownLabel=''
+              count.style.cssText='margin-left:auto;flex-shrink:0;color:#737b85;font:400 10px/1.4 system-ui;white-space:nowrap'
+              e.append(count)
+            }
+            const nextCount=`${n.countdown}s 后消失`
+            if(count.textContent!==nextCount)count.textContent=nextCount
+          }else if(count)count.remove()
+        }else if(e.textContent!==n.text||e.querySelector('[data-task-copy],[data-task-countdown-label]'))e.textContent=n.text
         if(n.kind==='checkbox'){e.type='checkbox';e.checked=n.checked}
         if(n.kind==='button'||n.kind==='checkbox'){
           e.dataset.surfaceAction=n.action

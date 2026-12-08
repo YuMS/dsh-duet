@@ -82,6 +82,10 @@ test('avatar defaults to local presentation; preferences and gestures are bounde
   const f=avatarFrame({mode:'online',rms:.2,text:'好'.repeat(500),viseme:'oops',secret:'no'})
   assert.equal(f.text.length,240);assert.equal(f.viseme,'A');assert.ok(!('secret' in f))
   assert.throws(()=>avatarFrame({mode:'online',rms:Infinity}))
+  assert.equal(avatarFrame({mode:'online',rms:0,sleeping:true}).sleeping,true)
+  assert.equal(avatarFrame({mode:'online',rms:0,sleeping:'true'}).sleeping,false)
+  assert.equal(avatarFrame({mode:'tts_only',rms:0,sleeping:true}).sleeping,false)
+  assert.equal(avatarFrame({mode:'off',rms:0,sleeping:true}).sleeping,false)
 })
 test('asset and executable paths are an explicit allowlist',()=>{
   assert.match(avatarBinary('win32','x64').replaceAll('\\','/'),/win32-x64\/duet-avatar.exe$/)
@@ -272,4 +276,39 @@ test('an unresponsive renderer is forced down after the graceful shutdown deadli
     return child
   }})
   const done=once(child,'exit');helper.close();assert.equal(kills,0);await done;assert.equal(kills,1)
+})
+
+test('gpu_recovery restarts a degraded companion and registerAvatarHost rate-limits repeated recoveries',async()=>{
+  let exitReason=null,peer,child
+  const helper=await launchAvatar({onCommand(){},onExit(r){exitReason=r}},{binary:process.execPath,env:{DISPLAY:':fixture'},spawnImpl:(_p,_a,{env})=>{
+    child=new EventEmitter();child.exitCode=null
+    peer=new WebSocket(env.DUET_AVATAR_IPC,[`duet-avatar-${env.DUET_AVATAR_TOKEN}`])
+    child.kill=()=>{child.exitCode=0;peer.close();child.emit('exit',0)}
+    peer.on('open',()=>peer.send(JSON.stringify({type:'ready',protocol:2})))
+    peer.on('message',raw=>{if(JSON.parse(raw).type==='shutdown')child.kill()})
+    return child
+  }})
+  const done=once(child,'exit')
+  peer.send(JSON.stringify({type:'gpu_recovery'}))
+  await done
+  assert.equal(exitReason,'desktop_gpu_recovery')
+  helper.close()
+
+  // Host rate-limiting: allows at most 2 recoveries per 10 minutes with >=30s spacing,
+  // and ignores excess requests without crashing.
+  let clock=1_000_000,upgrade,allowFn
+  const ctx={connection:{requestRejection:()=>null},webServer:{registerUpgrade(x){upgrade=x.handler;return()=>{}}}}
+  const http=createServer()
+  const manager=registerAvatarHost(ctx,{now:()=>clock,launch:async({allowGpuRecovery})=>{allowFn=allowGpuRecovery;return{send(){},close(){}}}})
+  http.on('upgrade',(req,socket,head)=>upgrade(req,socket,head));http.listen(0,'127.0.0.1');await once(http,'listening')
+  const ws=new WebSocket(`ws://127.0.0.1:${http.address().port}/duet/avatar/ws`)
+  try{
+    await once(ws,'open')
+    const readyMsg=once(ws,'message');ws.send(JSON.stringify({type:'start'}));await readyMsg
+    assert.equal(allowFn(),true,'first recovery allowed')
+    clock+=10_000;assert.equal(allowFn(),false,'too soon (<30s) blocked')
+    clock+=30_000;assert.equal(allowFn(),true,'second recovery after 30s allowed')
+    clock+=60_000;assert.equal(allowFn(),false,'third recovery within 10m blocked')
+    clock+=600_000;assert.equal(allowFn(),true,'recovery allowed again after rolling window expires')
+  }finally{ws.terminate();manager.close();await new Promise(r=>http.close(r))}
 })

@@ -1,0 +1,140 @@
+diff --git a/sherpa-onnx/csrc/keyword-spotter-transducer-impl.h b/sherpa-onnx/csrc/keyword-spotter-transducer-impl.h
+index 02b037b..3b1d463 100644
+--- a/sherpa-onnx/csrc/keyword-spotter-transducer-impl.h
++++ b/sherpa-onnx/csrc/keyword-spotter-transducer-impl.h
+@@ -31,6 +31,7 @@ KeywordResult Convert(const TransducerKeywordResult &src,
+   r.tokens.reserve(src.tokens.size());
+   r.timestamps.reserve(src.tokens.size());
+   r.keyword = src.keyword;
++  r.score = src.score;
+   bool from_tokens = src.keyword.empty();
+ 
+   for (auto i : src.tokens) {
+diff --git a/sherpa-onnx/csrc/keyword-spotter.cc b/sherpa-onnx/csrc/keyword-spotter.cc
+index ca8ecd1..79ead7f 100644
+--- a/sherpa-onnx/csrc/keyword-spotter.cc
++++ b/sherpa-onnx/csrc/keyword-spotter.cc
+@@ -32,6 +32,7 @@ std::string KeywordResult::AsJsonString() const {
+   os << "{";
+   os << "\"start_time\":" << std::fixed << std::setprecision(2) << start_time
+      << ", ";
++  os << "\"score\":" << std::fixed << std::setprecision(4) << score << ", ";
+ 
+   os << "\"keyword\""
+      << ": ";
+diff --git a/sherpa-onnx/csrc/keyword-spotter.h b/sherpa-onnx/csrc/keyword-spotter.h
+index e494b3e..cfefede 100644
+--- a/sherpa-onnx/csrc/keyword-spotter.h
++++ b/sherpa-onnx/csrc/keyword-spotter.h
+@@ -37,6 +37,9 @@ struct KeywordResult {
+   /// When an endpoint is detected, it will change
+   float start_time = 0;
+ 
++  /// Mean acoustic probability across matched keyword tokens
++  float score = 0.0f;
++
+   /** Return a json string.
+    *
+    * The returned string contains:
+diff --git a/sherpa-onnx/csrc/transducer-keyword-decoder.cc b/sherpa-onnx/csrc/transducer-keyword-decoder.cc
+index b94b7ba..4e95cf1 100644
+--- a/sherpa-onnx/csrc/transducer-keyword-decoder.cc
++++ b/sherpa-onnx/csrc/transducer-keyword-decoder.cc
+@@ -163,6 +163,7 @@ void TransducerKeywordDecoder::Decode(
+           r.timestamps = {best_hyp.timestamps.end() - matched_state->level,
+                           best_hyp.timestamps.end()};
+           r.keyword = matched_state->phrase;
++          r.score = ys_prob;
+ 
+           hyps = Hypotheses({{blanks, 0, ss[b]->GetContextGraph()->Root()}});
+         }
+diff --git a/sherpa-onnx/csrc/transducer-keyword-decoder.h b/sherpa-onnx/csrc/transducer-keyword-decoder.h
+index a352abc..58c2998 100644
+--- a/sherpa-onnx/csrc/transducer-keyword-decoder.h
++++ b/sherpa-onnx/csrc/transducer-keyword-decoder.h
+@@ -24,6 +24,9 @@ struct TransducerKeywordResult {
+   /// The triggered keyword
+   std::string keyword;
+ 
++  /// Mean acoustic probability across matched keyword tokens
++  float score = 0.0f;
++
+   /// number of trailing blank frames decoded so far
+   int32_t num_trailing_blanks = 0;
+ 
+diff --git a/wasm/kws/CMakeLists.txt b/wasm/kws/CMakeLists.txt
+index 7793c1c..94366d2 100644
+--- a/wasm/kws/CMakeLists.txt
++++ b/wasm/kws/CMakeLists.txt
+@@ -2,17 +2,14 @@ if(NOT $ENV{SHERPA_ONNX_IS_USING_BUILD_WASM_SH})
+     message(FATAL_ERROR "Please use ./build-wasm-simd-kws.sh to build for wasm KWS")
+ endif()
+ 
+-if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/assets/decoder-epoch-12-avg-2-chunk-16-left-64.onnx")
+-    message(WARNING "${CMAKE_CURRENT_SOURCE_DIR}/assets/decoder-epoch-12-avg-2-chunk-16-left-64.onnx does not exist")
+-    message(FATAL_ERROR "Please read ${CMAKE_CURRENT_SOURCE_DIR}/assets/README.md before you continue")
+-endif()
+-
+ set(exported_functions
+   SherpaOnnxCreateKeywordSpotter
+   SherpaOnnxCreateKeywordStream
++  SherpaOnnxCreateKeywordStreamWithKeywords
+   SherpaOnnxDecodeKeywordStream
+   SherpaOnnxDestroyKeywordResult
+   SherpaOnnxDestroyKeywordSpotter
++  SherpaOnnxDestroyOnlineStream
+   SherpaOnnxGetKeywordResult
+   SherpaOnnxIsKeywordStreamReady
+   SherpaOnnxOnlineStreamAcceptWaveform
+@@ -27,11 +24,10 @@ endforeach()
+ list(JOIN mangled_exported_functions "," all_exported_functions)
+ 
+ include_directories(${CMAKE_SOURCE_DIR})
+-set(MY_FLAGS "-s FORCE_FILESYSTEM=1 -s INITIAL_MEMORY=512MB -s ALLOW_MEMORY_GROWTH=1")
++set(MY_FLAGS "-s FORCE_FILESYSTEM=1 -s INITIAL_MEMORY=128MB -s ALLOW_MEMORY_GROWTH=1")
+ string(APPEND MY_FLAGS " -sSTACK_SIZE=10485760 ")
+ string(APPEND MY_FLAGS " -sEXPORTED_FUNCTIONS=[_CopyHeap,_malloc,_free,${all_exported_functions}] ")
+-string(APPEND MY_FLAGS "--preload-file ${CMAKE_CURRENT_SOURCE_DIR}/assets@. ")
+-string(APPEND MY_FLAGS " -sEXPORTED_RUNTIME_METHODS=['ccall','stringToUTF8','setValue','getValue','lengthBytesUTF8','UTF8ToString'] ")
++string(APPEND MY_FLAGS " -sEXPORTED_RUNTIME_METHODS=['ccall','stringToUTF8','setValue','getValue','lengthBytesUTF8','UTF8ToString','HEAPU8','HEAPF32','FS'] ")
+ 
+ message(STATUS "MY_FLAGS: ${MY_FLAGS}")
+ 
+@@ -50,7 +46,6 @@ install(
+         "index.html"
+         "$<TARGET_FILE_DIR:sherpa-onnx-wasm-kws-main>/sherpa-onnx-wasm-kws-main.js"
+         "$<TARGET_FILE_DIR:sherpa-onnx-wasm-kws-main>/sherpa-onnx-wasm-kws-main.wasm"
+-        "$<TARGET_FILE_DIR:sherpa-onnx-wasm-kws-main>/sherpa-onnx-wasm-kws-main.data"
+         DESTINATION
+         bin/wasm
+ )
+diff --git a/wasm/kws/sherpa-onnx-kws.js b/wasm/kws/sherpa-onnx-kws.js
+index 07ac788..f4ae21a 100644
+--- a/wasm/kws/sherpa-onnx-kws.js
++++ b/wasm/kws/sherpa-onnx-kws.js
+@@ -224,7 +224,7 @@ function initKwsConfig(config, Module) {
+   Module.setValue(ptr + offset, keywordsBuffer + keywordsLen, 'i8*');
+   offset += 4;
+ 
+-  Module.setValue(ptr + offset, config.keywordsBufLen, 'i32');
++  Module.setValue(ptr + offset, config.keywordsBufSize, 'i32');
+   offset += 4;
+ 
+   return {
+@@ -290,7 +290,15 @@ class Kws {
+     this.handle = 0
+   }
+ 
+-  createStream() {
++  createStream(keywords = '') {
++    if (typeof keywords === 'string' && keywords.length > 0) {
++      const len = this.Module.lengthBytesUTF8(keywords) + 1;
++      const ptr = this.Module._malloc(len);
++      this.Module.stringToUTF8(keywords, ptr, len);
++      const handle = this.Module._SherpaOnnxCreateKeywordStreamWithKeywords(this.handle, ptr);
++      this.Module._free(ptr);
++      return new Stream(handle, this.Module);
++    }
+     let handle = this.Module._SherpaOnnxCreateKeywordStream(this.handle);
+     return new Stream(handle, this.Module);
+   }

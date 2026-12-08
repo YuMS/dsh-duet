@@ -1,32 +1,36 @@
-import { DuetState, PLUGIN_VERSION } from '../shared/state.mjs?v=0.3.5'
-import { DuetAudio, AUDIO_STOP_PROTOCOL } from './audio.mjs?v=0.3.5'
-import { HarnessRPCExecutor, rpcNavigationSession } from './rpc.mjs?v=0.3.5'
-import { composerAccess, observeComposer, focusedSession, openLocalSession } from './composer.mjs?v=0.3.5'
-import { startComposerBridge } from './composer-bridge.mjs?v=0.3.5'
-import { mountTutorial } from './tutorial.mjs?v=0.3.5'
+import { DuetState, PLUGIN_VERSION } from '../shared/state.mjs?v=0.4.0'
+import { DuetAudio, AUDIO_STOP_PROTOCOL } from './audio.mjs?v=0.4.0'
+import { HarnessRPCExecutor, rpcNavigationSession } from './rpc.mjs?v=0.4.0'
+import { composerAccess, observeComposer, focusedSession, openLocalSession } from './composer.mjs?v=0.4.0'
+import { startComposerBridge } from './composer-bridge.mjs?v=0.4.0'
+import { mountTutorial } from './tutorial.mjs?v=0.4.0'
 import { mountAvatarTasks } from './avatar-tasks.mjs'
-import { tutorialAdapter } from './tutorial-adapter.mjs?v=0.3.5'
-import { mountRating } from './feedback.mjs?v=0.3.5'
-import { createAudioUploadConsent } from './consent.mjs?v=0.3.5'
-import { bindDuetShortcuts } from './shortcuts.mjs?v=0.3.5'
-import { nativeInteractions } from './interactions.mjs?v=0.3.5'
-import { mountConnectionHint } from './connection-hint.mjs?v=0.3.5'
-import { mountControlsLayout } from './controls-layout.mjs?v=0.3.5'
-import { mountNotice } from './notice.mjs?v=0.3.5'
-import { browserSessionCatalog, sessionCreationPayload } from './workspaces.mjs?v=0.3.5'
+import { tutorialAdapter } from './tutorial-adapter.mjs?v=0.4.0'
+import { mountRating } from './feedback.mjs?v=0.4.0'
+import { createAudioUploadConsent } from './consent.mjs?v=0.4.0'
+import { bindDuetShortcuts } from './shortcuts.mjs?v=0.4.0'
+import { nativeInteractions } from './interactions.mjs?v=0.4.0'
+import { mountConnectionHint } from './connection-hint.mjs?v=0.4.0'
+import { mountControlsLayout } from './controls-layout.mjs?v=0.4.0'
+import { mountNotice } from './notice.mjs?v=0.4.0'
+import { browserSessionCatalog, sessionCreationPayload } from './workspaces.mjs?v=0.4.0'
 import { workModeOnboarding } from './work-mode.mjs'
 import { agentEntryNavigation } from './agent-entry.mjs'
 import { workModeIssue, noteTaskVisit } from '../shared/work-mode.mjs'
-import { voiceSocketUrl, bindSettingsLink } from './transport.mjs?v=0.3.5'
-import { identityFetch, identityVoiceProtocols } from './identity.mjs?v=0.3.5'
-import { sessionLabel } from '../shared/catalog.mjs?v=0.3.5'
-import { resultNotification } from '../shared/result-notification.mjs?v=0.3.5'
-import { HarnessSync } from './harness-sync.mjs?v=0.3.5'
-import { LocalSync } from './local-sync.mjs?v=0.3.5'
-import { diagnosticPayload, browserOperatingSystem, dshHostKind } from '../shared/diagnostics.mjs?v=0.3.5'
+import { voiceSocketUrl, bindSettingsLink } from './transport.mjs?v=0.4.0'
+import { identityFetch, identityVoiceProtocols } from './identity.mjs?v=0.4.0'
+import { sessionLabel } from '../shared/catalog.mjs?v=0.4.0'
+import { resultNotification } from '../shared/result-notification.mjs?v=0.4.0'
+import { HarnessSync } from './harness-sync.mjs?v=0.4.0'
+import { LocalSync } from './local-sync.mjs?v=0.4.0'
+import { diagnosticPayload, diagnosticFailure, browserOperatingSystem, dshHostKind } from '../shared/diagnostics.mjs?v=0.4.0'
 import { mountAvatar } from './avatar.mjs'
 import { mountAvatarSurfaces } from './avatar-surfaces.mjs'
 import { audioUnlockPanel } from '../shared/avatar-ui.mjs'
+import { LocalWakeEngine } from './wake-engine.mjs'
+import { WakeCapture } from './wake-capture.mjs'
+import { mountWakePromo, shouldShowWakePromo } from './wake-promo.mjs'
+import { readWakePreferences, subscribeWakePreferences, effectiveWakeKeyword } from '../shared/wake-preferences.mjs'
 
 export function mountDuet(ctx) {
   const pageId = crypto.randomUUID()
@@ -43,11 +47,48 @@ export function mountDuet(ctx) {
   const labels = new Map()
   const resultResume = {}
   let localSync,avatarTasks,closeMenuSettings
-  let clientTraceId = null, diagnosticCount = 0
+  let clientTraceId = null, diagnosticCount = 0, hintShownConnectionId = null
   let connectionGuidance = null, reportHintShown = null, connectionWorkMode = null
-  let tutorial, teaching, ratingPanel, connectionHint, stopControlsLayout, stopSettings, avatar
+  let tutorial, teaching, ratingPanel, connectionHint, wakePromo, stopControlsLayout, stopSettings, avatar
+  const syncWakeDot = () => {
+    const dot = controls?.querySelector('[data-duet-wake-dot]')
+    if (dot) dot.hidden = !shouldShowWakePromo(wakePreferences)
+  }
+  const openSettings = (hash = '', { embedded = false } = {}) => {
+    closeMenuSettings?.()
+    closeMenuSettings = null
+    const link = document.createElement('a')
+    link.href = `/duet/${hash}`
+    if (embedded || location.protocol === 'dsh-app:') {
+      closeMenuSettings = bindSettingsLink(link, globalThis, { embedded: true })
+      link.click()
+    } else {
+      link.target = '_blank'
+      link.rel = 'noopener noreferrer'
+      link.click()
+    }
+  }
   const modeActions=new Map()
   let unlockPanel
+  let wakePreferences = readWakePreferences(), wakeRevision = 0, wakePrepared = false, currentNickname = null
+  let activeMicSink = null, ownerRelease = null
+  const releaseOwner = () => { ownerRelease?.(); ownerRelease = null }
+  const wakeCapture = new WakeCapture({engine:new LocalWakeEngine(),
+    playing:()=>audio.playing(),
+    onWake:hit=>{
+      diagnostic({event:'browser.wake_detected',keyword:hit.keyword || effectiveWakeKeyword(wakePreferences, currentNickname)})
+      void state.wake({reason:'wake_word', wakeContext:hit.wakeContext})
+    },
+    onError:error=>{
+      diagnostic({event:'browser.wake_failed',code:error?.message || 'wake_engine_failed'})
+      notice('本地唤醒暂不可用，请重新打开交互模式。')
+      void state.setMode('off',{reason:'error',code:'wake_engine_failed'})
+    }})
+  const capturePCM = pcm => {
+    if (state.mode !== 'online') return
+    if (wakePrepared && state.wakeEnabled) wakeCapture.feed(pcm)
+    else if (!state.sleeping) activeMicSink?.(pcm)
+  }
   const surfaces = mountAvatarSurfaces({avatar:()=>avatar,canActivate:()=>audio.context?.state==='running'})
   const diagnostic = data => {
     if (++diagnosticCount > 100 && !diagnosticPayload(data)) return
@@ -67,6 +108,8 @@ export function mountDuet(ctx) {
     notices.show(text, { upgrade, ...details })
   }
   const draw = state => {
+    if (state.mode !== 'online') { wakeCapture.stop(); activeMicSink = null }
+    if (state.mode === 'off') { audio.stop(); releaseOwner() }
     if (pollGeneration !== state.generation) {
       pollGeneration = state.generation; nextPollAt = 0; pollFailureSince = null; pollFailures = 0
     }
@@ -76,32 +119,61 @@ export function mountDuet(ctx) {
       button.setAttribute('aria-pressed', String(active))
       button.setAttribute('aria-label', `${active ? '关闭' : '打开'}${kind === 'mic' ? '交互模式' : '播报模式'}`)
       button.title = button.getAttribute('aria-label')
-      const pending = active && !state.ready && !state.suspended
+      const pending = active && !state.ready
       button.style.background = active && !pending ? '#dcefff' : 'transparent'
       button.style.color = active && !pending ? '#185a89' : 'currentColor'
       button.dataset.pending = String(pending)
       button.setAttribute('aria-busy', String(pending))
       button.querySelector('[data-connecting-ring]').hidden = !pending
       if (pending) button.title = `正在开启${kind === 'mic' ? '交互模式' : '播报模式'}`
+      if (kind === 'mic') {
+        const waking = state.sleeping && state.waking
+        button.toggleAttribute('data-sleeping', state.sleeping)
+        button.toggleAttribute('data-waking', waking)
+        const sleeping = button.querySelector('[data-wake-sleep]')
+        if (sleeping) sleeping.hidden = !state.sleeping || waking
+        if (waking) {
+          button.title = '正在唤醒交互模式…'
+          button.setAttribute('aria-label', button.title)
+          button.dataset.pending = 'true'; button.setAttribute('aria-busy', 'true')
+          button.querySelector('[data-connecting-ring]').hidden = false
+        } else if (state.sleeping) {
+          button.title = '交互模式休眠中，点击关闭'
+          button.setAttribute('aria-label', button.title)
+          button.dataset.pending = 'false'; button.setAttribute('aria-busy', 'false')
+          button.querySelector('[data-connecting-ring]').hidden = true
+        }
+      }
     }
-    // Suspended/idle-countdown is intentionally not exposed as a fourth UI mode.
     controls.dataset.mode = state.mode
+    controls.dataset.sleeping = String(state.sleeping)
+    controls.dataset.waking = String(state.waking)
     const mark = controls.querySelector('[data-duet-mark]')
-    mark.style.color = state.ready ? '#7fd6a6' : '#ed9b35'
-    mark.title = state.ready ? '语音已连接' : '语音未连接'
-    connectionHint?.update({ mode: state.mode, ready: state.ready, teaching: Boolean(tutorial?.active), guidance:connectionGuidance,
-      workMode:connectionWorkMode,connectionId:clientTraceId })
+    mark.style.color = state.ready && !state.sleeping ? '#7fd6a6' : '#ed9b35'
+    mark.title = state.waking ? '正在唤醒' : state.sleeping ? '交互休眠' : state.ready ? '语音已连接' : '语音未连接'
+    connectionHint?.update({ mode: state.mode, ready: state.ready, sleeping: state.sleeping,
+      alreadyShown: Boolean(clientTraceId && hintShownConnectionId === clientTraceId),
+      teaching: Boolean(tutorial?.active), guidance:connectionGuidance,
+      workMode:connectionWorkMode, connectionId:clientTraceId })
   }
-  const connect = (mode, receive) => {
+  const connectAttempt = (mode, receive) => {
     if (!audioConsent.granted()) throw Error('data_upload_consent_required')
     clientTraceId = crypto.randomUUID(); diagnosticCount = 0
     connectionGuidance = null; reportHintShown = null; connectionWorkMode = null
     const connectionTraceId = clientTraceId
     const started = performance.now()
+    let avatarSequence=0, voiceSessionId=null, lastAvatarSnapshot
+    const avatarEvents=new Set(['browser.connection_start','browser.connection_close','browser.pagehide','browser.ws_closed','browser.avatar_state'])
     let firstInput = false
     const report = data => {
+      if(data.event==='browser.avatar_state'&&(closed||ws?.readyState!==WebSocket.OPEN))return
       const row = {...data, event_id:crypto.randomUUID(), client_trace_id:connectionTraceId,
         page_id:pageId, plugin_version:PLUGIN_VERSION, client_os:clientOs, host_kind:hostKind, mode, elapsed_ms:Math.round(performance.now()-started), visibility:document.visibilityState}
+      if(avatarEvents.has(row.event)){
+        if(!closed||!lastAvatarSnapshot)lastAvatarSnapshot=data.avatar_state||avatar?.snapshot?.()||{enabled:false,visible:null,presentation:'unknown'}
+        row.avatar_state={...lastAvatarSnapshot,protocol:'avatar_voice_v1',sequence:avatarSequence++}
+      }
+      if(voiceSessionId)row.voice_session_id=voiceSessionId
       diagnostic(row)
       const payload = diagnosticPayload(row)
       if (payload && ws?.readyState === WebSocket.OPEN && !closed && ws.bufferedAmount < 100000) {
@@ -109,6 +181,7 @@ export function mountDuet(ctx) {
       }
     }
     let ws, closed = false, release, ready = false, stopComposer, stopBridge, agentMode = false
+    report({event:'browser.connection_start',phase:'opening'})
     const opening = new AbortController()
     let autoSwitchSession=true
     const agentEntry=agentEntryNavigation(ctx,opening.signal,()=>autoSwitchSession)
@@ -124,6 +197,12 @@ export function mountDuet(ctx) {
         firstInput = true; report({event:'browser.first_input_audio',bytes:message.byteLength})
       }
     }
+    // Queued playback may outlive a sleep/wake socket. Keep its response IDs and
+    // progress bound to the original socket, not a later server's response_1.
+    const audioPrefix = connectionTraceId + '/'
+    const sendPlayback = message => send({...message,
+      ...(typeof message.response_id === 'string' && message.response_id.startsWith(audioPrefix)
+        ? {response_id:message.response_id.slice(audioPrefix.length)} : {})})
     const composer = composerAccess(ctx, id => sessionLabel(labels.get(id), id))
     const interactions = nativeInteractions(ctx)
     const resultPush = new HarnessSync(send, localSync, () => ({
@@ -155,9 +234,11 @@ export function mountDuet(ctx) {
       feedbackTicket: null,
       report,
       send,
+      bufferedAmount: () => ws?.bufferedAmount ?? 0,
       sendState: state => { if (state) send({ type: 'harness.state', state }) },
       playing: () => audio.playing(),
       async close(details = {reason:'unknown'}) {
+        if(closed)return
         report({ event: 'browser.connection_close', ...details, buffered_bytes: ws?.bufferedAmount })
         // Explicit mode changes start a fresh listening window. An unexpected
         // socket close retains only this page's last acknowledged cursor.
@@ -173,7 +254,8 @@ export function mountDuet(ctx) {
         stopComposer?.()
         stopBridge?.(); stopBridge = null
         rpc.close()
-        audio.stop()
+        if (activeMicSink === send) activeMicSink = null
+        audio.stop(); releaseOwner()
         avatar?.cancelInput()
         if (ws && ws.readyState !== WebSocket.CLOSED) {
           await new Promise(resolve => {
@@ -194,18 +276,28 @@ export function mountDuet(ctx) {
       finally { clearTimeout(configTimer) }
       if(!identity.ok)throw Error('voice_config_unavailable')
       const configuration = await identity.json()
+      currentNickname = configuration.nickname || null
       const issue = workModeIssue(configuration)
       if(issue){void workMode.show();throw Error(issue)}
       agentMode = configuration.work_mode === 'agent'
       autoSwitchSession = configuration.agent_options?.auto_switch_session !== false
       if(closed)return
       connectionWorkMode=agentMode?'agent':'direct'
+      if (mode === 'online') await ensureWakeReady(wakePreferences)
+      if (closed) return
       if (mode === 'online' && !agentMode) stopBridge = startComposerBridge(ctx, connectionTraceId, fetch, localSync,
         (text,id)=>avatar?.inputWritten(text,id))
       ws = new WebSocket(voiceSocketUrl({ mode, plugin_version: PLUGIN_VERSION, client_os: clientOs, host_kind: hostKind, client_trace_id: connectionTraceId, page_id: pageId }), identityVoiceProtocols())
       ws.onopen = () => {
-        report({ event: 'browser.connection_start', page_binding: 'connection_owner_v1' })
-        send({ type: 'session.update', client: {audio_stop_protocol:AUDIO_STOP_PROTOCOL, audio_text_protocol:'audio_text_delta_v1'} })
+        send({
+          type: 'session.update',
+          client: {
+            audio_stop_protocol: AUDIO_STOP_PROTOCOL,
+            audio_text_protocol: 'audio_text_delta_v1',
+            ...(mode === 'online' ? { sleep_protocol: 'sleep_standby_v1' } : {}),
+          },
+          ...(mode === 'online' ? { session: { idle_sleep_ms: state.wakeEnabled ? state.idleSleepMs : null } } : {}),
+        })
         if (mode === 'online' && !agentMode) stopComposer = observeComposer(ctx, composer, send)
       }
       ws.onmessage = async event => {
@@ -237,6 +329,8 @@ export function mountDuet(ctx) {
               compatibility: message.error?.compatibility, policy: message.error?.policy }); return
           }
           if (message.type === 'session.created' && !ready) {
+            voiceSessionId=message.session?.id||null
+            report({event:'browser.avatar_state'})
             if (message.harness_rpc_max_bytes === 2_000_000) rpc.maxBytes = 2_000_000
             if (mode === 'online' && !agentMode) resultPush.offer(message.harness_sync)
             connectionGuidance=message.connection_route?.connection_hint
@@ -258,8 +352,14 @@ export function mountDuet(ctx) {
             if (mode === 'online') {
               let phase = 'permission'
               report({event:'browser.microphone_started',phase})
-              try { await audio.startMic(send, code => {
-                if (!closed) { report({event:'browser.capture_failed',code}); receive({type:'error',code}) }
+              try {
+                activeMicSink = send
+                if (wakePrepared && state.wakeEnabled) wakeCapture.active(send, { bufferedAmount: () => ws?.bufferedAmount ?? 0 })
+                await audio.startMic(capturePCM, code => {
+                if (state.mode === 'online') {
+                  state.connection?.report({event:'browser.capture_failed',code})
+                  state.fail(code)
+                }
               }, event => {
                 if (event.event === 'browser.microphone_granted') phase = 'capture'
                 report(event)
@@ -275,12 +375,17 @@ export function mountDuet(ctx) {
               user_agent: navigator.userAgent })
             if (!closed) {
               clearTimeout(startupTimer)
-              receive({ type: 'ready' })
+              receive({ type: 'ready', sleepSupported: message.session?.config?.sleep_protocol === 'sleep_standby_v1' })
               if(agentMode&&mode==='online')agentEntry.connected()
               try { audio.connectedChime() } catch { /* A notification must not break voice. */ }
             }
           }
-          if (audio.event(message, send, visible => {
+          if (message.type === 'response.output_text.delta' && typeof message.delta === 'string' && message.delta.trim()) {
+            receive({type:'assistant.activity'})
+          }
+          const audioMessage = typeof message.response_id === 'string'
+            ? {...message,response_id:audioPrefix + message.response_id} : message
+          if (audio.event(audioMessage, sendPlayback, visible => {
             avatar?.event(visible); teaching?.observe(visible); receive(visible)
           })) return
           avatar?.event(message)
@@ -305,20 +410,112 @@ export function mountDuet(ctx) {
       }
       ws.onerror = () => { report({ event: 'browser.ws_error' }); if (!closed) receive({ type: 'error', code: 'voice_connection_failed' }) }
     }
-    if (navigator.locks) {
+    if (ownerRelease) {
+      release = releaseOwner
+      queueMicrotask(()=>{if(!closed)void open().catch(error=>{
+        report({event:'browser.open_failed',...diagnosticFailure(error,'configuration')})
+        if(!closed)receive({type:'error',code:error.message||'voice_connection_failed'})
+      })})
+    } else if (navigator.locks) {
       void navigator.locks.request('dsh-duplex-voice-owner', { ifAvailable: true }, async lock => {
         if (closed) return
         if (!lock) { receive({ type: 'error', code: 'voice_tab_in_use' }); return }
-        const held = new Promise(resolve => { release = resolve })
+        const held = new Promise(resolve => { ownerRelease = resolve; release = releaseOwner })
         // Opening may hang; ownership ends when close() releases it, not when
         // a fetch or browser permission request eventually resolves.
-        void open().catch(error => { report({event:'browser.open_failed',name:error?.name,phase:'opening'}); if (!closed) receive({type:'error',code:opening.signal.aborted?'voice_start_timeout':error.message||'voice_connection_failed'}) })
+        void open().catch(error => { report({event:'browser.open_failed',...diagnosticFailure(error,'configuration')}); if (!closed) receive({type:'error',code:opening.signal.aborted?'voice_start_timeout':error.message||'voice_connection_failed'}) })
         await held
       }).catch(() => { if (!closed) receive({ type: 'error', code: 'voice_connection_failed' }) })
     } else queueMicrotask(() => receive({ type: 'error', code: 'voice_lock_unavailable' }))
     return connection
   }
-  const state = new DuetState({ connect, changed: draw, notice })
+  const connect = (mode, receive) => {
+    try { return connectAttempt(mode,receive) }
+    catch(error) {
+      if(audioConsent.granted())try { diagnostic({event:'browser.open_failed',mode,
+        ...diagnosticFailure(error,'opening')}) } catch { /* Preserve the original startup failure. */ }
+      throw error
+    }
+  }
+  const state = new DuetState({
+    connect,
+    changed: draw,
+    notice,
+    onSleep: () => {
+      if (clientTraceId) hintShownConnectionId = clientTraceId
+      activeMicSink = null
+      if (wakePrepared) void wakeCapture.sleep()
+      diagnostic({ event: 'browser.interaction_sleep' })
+    },
+    onWoken: () => {
+      const conn = state.connection
+      if (!conn) return
+      activeMicSink = conn.send
+      if (wakePrepared) wakeCapture.active(conn.send, { bufferedAmount: () => conn.bufferedAmount() })
+      diagnostic({ event: 'browser.wake_woken' })
+    },
+    onWakeFailed: event => {
+      if (wakePrepared) void wakeCapture.cancelWake()
+      diagnostic({ event: 'browser.wake_failed', code: event?.code || 'wake_failed' })
+    },
+  })
+  const ensureWakeReady = async preferences => {
+    wakePreferences = preferences
+    const revision = ++wakeRevision
+    if (!preferences.enabled) {
+      wakePrepared = false
+      wakeCapture.stop()
+      await state.configureWake({ enabled: false, idleSleepMs: null })
+      return false
+    }
+    const keyword = effectiveWakeKeyword(preferences, currentNickname)
+    try {
+      await wakeCapture.prepare({ keyword, threshold: preferences.threshold })
+      if (disposed || revision !== wakeRevision) return false
+      wakePrepared = true
+      await state.configureWake({ enabled: true, idleSleepMs: preferences.idleMs })
+      if (state.mode === 'online' && state.ready) {
+        if (state.sleeping && !state.waking) await wakeCapture.sleep()
+        else if (!state.sleeping && activeMicSink) wakeCapture.active(activeMicSink, { bufferedAmount: () => state.connection?.bufferedAmount?.() ?? 0 })
+      }
+      return true
+    } catch (error) {
+      if (disposed || revision !== wakeRevision) return false
+      wakePrepared = false
+      if (error?.message !== 'wake_model_not_downloaded') {
+        notice('唤醒模型加载失败，交互模式仍可正常使用。请在设置中重试。')
+      }
+      diagnostic({ event: 'browser.wake_failed', code: error?.message || 'wake_engine_failed' })
+      await state.configureWake({ enabled: false, idleSleepMs: null })
+      return false
+    }
+  }
+  const configureWake = async preferences => {
+    wakePreferences = preferences
+    if (preferences.enabled) { wakePromo?.dismiss('enabled'); syncWakeDot() }
+    if (!preferences.enabled) {
+      await ensureWakeReady(preferences)
+      return
+    }
+    // Lazy WASM loading: do not spin up a 128 MiB worker while voice is off.
+    if (state.mode !== 'online') return
+    await ensureWakeReady(preferences)
+  }
+  const stopWakePreferences = subscribeWakePreferences(preferences => void configureWake(preferences))
+  const nicknameChannel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('dsh-duet.nickname.v1') : null
+  if (nicknameChannel) {
+    nicknameChannel.onmessage = event => {
+      if (typeof event.data?.nickname === 'string' || event.data?.nickname === null) {
+        currentNickname = event.data.nickname || null
+        if (state.mode === 'online' && wakePreferences.enabled) void ensureWakeReady(wakePreferences)
+      }
+    }
+  }
+  const requestWake = () => {
+    if (state.mode !== 'online' || !state.sleeping || state.waking) return
+    wakeCapture.manualWake()
+    void state.wake({ reason: 'manual_wake' })
+  }
   const pageHide = () => {
     state.connection?.report({event:'browser.pagehide',reason:'page_unload'})
     void state.setMode('off', {reason:'page_unload'})
@@ -360,6 +557,14 @@ export function mountDuet(ctx) {
       // perimeter. Outer radius 6 matches the original button, not a circle.
       ring.innerHTML = '<svg viewBox="0 0 30 30" preserveAspectRatio="none" aria-hidden="true"><rect x="1" y="1" width="28" height="28" rx="5" pathLength="100"/></svg>'
       button.append(ring)
+      if (kind === 'mic') {
+        const sleeping = document.createElement('span')
+        sleeping.dataset.wakeSleep = ''; sleeping.hidden = true
+        sleeping.setAttribute('aria-hidden','true')
+        sleeping.textContent = 'ᶻᶻᶻ'
+        sleeping.style.cssText = 'position:absolute;right:-5px;top:-7px;font:bold 15px Georgia,serif;color:#678fa8;pointer-events:none;letter-spacing:-1px'
+        button.append(sleeping)
+      }
       const changeMode = origin => {
         if (tutorial?.active) { notice('请先结束教学，再切换模式。'); return }
         const requestedMode = kind === 'mic' ? 'online' : 'tts_only'
@@ -403,18 +608,25 @@ export function mountDuet(ctx) {
     stopSettings = bindSettingsLink(settings)
     settings.title = 'duet 设置'
     settings.setAttribute('aria-label', 'duet 设置')
-    settings.style.cssText = 'display:flex;color:inherit;padding:5px;border-radius:6px'
+    settings.style.cssText = 'position:relative;display:flex;color:inherit;padding:5px;border-radius:6px'
     settings.innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.594 3.94c.09-.542.56-.94 1.11-.94h2.593c.55 0 1.02.398 1.11.94l.213 1.281c.063.374.313.686.645.87.074.04.147.083.22.127.325.196.72.257 1.075.124l1.217-.456a1.125 1.125 0 0 1 1.37.49l1.296 2.247a1.125 1.125 0 0 1-.26 1.431l-1.003.827c-.293.241-.438.613-.43.992a7.723 7.723 0 0 1 0 .255c-.008.378.137.75.43.991l1.004.827c.424.35.534.955.26 1.43l-1.298 2.247a1.125 1.125 0 0 1-1.369.491l-1.217-.456c-.355-.133-.75-.072-1.076.124a6.47 6.47 0 0 1-.22.128c-.331.183-.581.495-.644.869l-.213 1.281c-.09.543-.56.94-1.11.94h-2.594c-.55 0-1.019-.398-1.11-.94l-.213-1.281c-.062-.374-.312-.686-.644-.87a6.52 6.52 0 0 1-.22-.127c-.325-.196-.72-.257-1.076-.124l-1.217.456a1.125 1.125 0 0 1-1.369-.49l-1.297-2.247a1.125 1.125 0 0 1 .26-1.431l1.004-.827c.292-.24.437-.613.43-.991a6.932 6.932 0 0 1 0-.255c.007-.38-.138-.751-.43-.992l-1.004-.827a1.125 1.125 0 0 1-.26-1.43l1.297-2.247a1.125 1.125 0 0 1 1.37-.491l1.216.456c.356.133.751.072 1.076-.124.072-.044.146-.086.22-.128.332-.183.582-.495.644-.869l.214-1.28Z"/><path d="M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z"/></svg>'
+    const wakeDot = document.createElement('span')
+    wakeDot.dataset.duetWakeDot = ''
+    wakeDot.setAttribute('aria-hidden', 'true')
+    wakeDot.style.cssText = 'position:absolute;top:3px;right:3px;width:6px;height:6px;border-radius:50%;background:#ed9b35;pointer-events:none'
+    wakeDot.hidden = !shouldShowWakePromo(wakePreferences)
+    settings.append(wakeDot)
     controls.append(settings)
     stopControlsLayout?.()
     stopControlsLayout = mountControlsLayout(controls)
     connectionHint?.dispose()
-    connectionHint = mountConnectionHint(controls,{onShown:hint=>reportHintShown?.(hint),onSettings:()=>settings.click()})
+    connectionHint = mountConnectionHint(controls,{onShown:hint=>{if(clientTraceId)hintShownConnectionId=clientTraceId;reportHintShown?.(hint)},onSettings:()=>settings.click()})
     draw(state)
     avatar?.syncToggle()
+    syncWakeDot()
   }
   mount()
-  avatar = mountAvatar({controls:()=>controls, audio, state:()=>state, notice, onSurfaceAction:surfaces.action, onMenuAction:value=>avatarTasks?.action(value), focusedSession:()=>focusedSession(ctx), requestMode:mode=>{
+  avatar = mountAvatar({controls:()=>controls, audio, state:()=>state, notice, requestWake, onStateChange:value=>state.connection?.report({event:'browser.avatar_state',avatar_state:value}), onSurfaceAction:surfaces.action, onMenuAction:value=>avatarTasks?.action(value), focusedSession:()=>focusedSession(ctx), requestMode:mode=>{
     if (!['online','tts_only'].includes(mode)) return
     // Native IPC cannot grant browser user activation. First-use consent and
     // audio permission remain in the owning DSH page, never bypassed by a pet.
@@ -529,15 +741,15 @@ export function mountDuet(ctx) {
     if (!disposed && workModeChosen && !tutorial && controls) tutorial = mountTutorial({ controls, adapter: teaching })
   }
   void workMode.ready({passive:true}).catch(()=>{})
-  avatarTasks=mountAvatarTasks({ctx,sync:localSync,avatar:()=>avatar,tutorial:()=>tutorial,settings:()=>{
-    closeMenuSettings?.()
-    const link=document.createElement('a');link.href='/duet/'
-    closeMenuSettings=bindSettingsLink(link,globalThis,{embedded:true});link.click()
-  }})
+  avatarTasks=mountAvatarTasks({ctx,sync:localSync,avatar:()=>avatar,tutorial:()=>tutorial,settings:()=>openSettings('',{embedded:true})})
+  wakePromo=mountWakePromo({anchor:()=>controls,onOpenSettings:()=>{syncWakeDot();openSettings('#wake-settings',{embedded:avatar?.presentation?.()?.native===true})},onDismiss:syncWakeDot})
+  if(!disposed&&controls&&!tutorial?.active&&shouldShowWakePromo(wakePreferences)){wakePromo.show();surfaces.sync()}
   const teachingObserver = new MutationObserver(mountTeaching)
   teachingObserver.observe(document.body, { subtree: true, childList: true })
   return () => {
     disposed = true
+    wakeRevision++; stopWakePreferences(); nicknameChannel?.close(); wakeCapture.dispose(); releaseOwner()
+    wakePromo?.dispose()
     agentTasks?.reset()
     workMode.dispose()
     avatarTasks?.dispose();closeMenuSettings?.()

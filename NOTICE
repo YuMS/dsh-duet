@@ -1,5 +1,19 @@
 DSH Duet
 Copyright 2026 YuMS
 
-This product includes Heroicons, licensed under the MIT License.
-See HEROICONS-LICENSE.txt for the original copyright and license notice.
+This product includes the following third-party components:
+
+- Heroicons (MIT License)
+  See HEROICONS-LICENSE.txt for the original copyright and license notice.
+
+- Three.js (MIT License)
+  See assets/avatar/THREE-LICENSE.txt for the original copyright and license notice.
+
+- sherpa-onnx (Apache License 2.0)
+  WebAssembly keyword spotting runtime and on-demand bilingual KWS model
+  (sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20).
+  See assets/wake/vendor/LICENSE.sherpa-onnx for the original copyright and license notice.
+
+- pypinyin dictionary data (MIT License)
+  Mandarin pronunciation table bundled for local wake-word G2P.
+  See assets/wake/vendor/LICENSE.pypinyin for the original copyright and license notice.

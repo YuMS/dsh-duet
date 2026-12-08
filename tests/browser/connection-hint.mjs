@@ -102,6 +102,26 @@ try {
   await page.reload();await page.waitForFunction(()=>!!window.hint)
   await page.evaluate(()=>window.hint.update({mode:'online',ready:true,workMode:'agent',connectionId:'after-reload'}))
   assert.equal(await hint.locator('[data-duet-agent-reminder]').isVisible(),false)
+  // Sleep immediately hides the hint, and waking on the same connection never re-shows it.
+  await page.evaluate(()=>window.hint.update({mode:'off',ready:false}))
+  await page.evaluate(()=>window.hint.update({mode:'online',ready:true,sleeping:false,connectionId:'sleep-conn-1'}))
+  assert.equal(await hint.isVisible(),true)
+  await page.evaluate(()=>window.hint.update({mode:'online',ready:true,sleeping:true,connectionId:'sleep-conn-1'}))
+  assert.equal(await hint.isVisible(),false,'sleep hides connection hint immediately')
+  await page.evaluate(()=>window.hint.update({mode:'online',ready:true,sleeping:false,connectionId:'sleep-conn-1'}))
+  assert.equal(await hint.isVisible(),false,'waking on the same connection does not re-show hint')
+  // Even without connectionId, sleep -> wake keeps hint suppressed.
+  await page.evaluate(()=>window.hint.update({mode:'off',ready:false}))
+  await page.evaluate(()=>window.hint.update({mode:'online',ready:true,sleeping:false}))
+  assert.equal(await hint.isVisible(),true)
+  await page.evaluate(()=>window.hint.update({mode:'online',ready:true,sleeping:true}))
+  assert.equal(await hint.isVisible(),false)
+  await page.evaluate(()=>window.hint.update({mode:'online',ready:true,sleeping:false}))
+  assert.equal(await hint.isVisible(),false,'sleep -> wake without connectionId stays hidden')
+  // A genuinely new connection shows the hint once again.
+  await page.evaluate(()=>window.hint.update({mode:'off',ready:false}))
+  await page.evaluate(()=>window.hint.update({mode:'online',ready:true,sleeping:false,connectionId:'sleep-conn-2'}))
+  assert.equal(await hint.isVisible(),true,'new connection shows hint once')
   await page.evaluate(() => {window.hint.dispose();window.stopLayout()}); assert.equal(await hint.count(), 0)
   console.log('Connection hint: ready-only, online-only, once per connection, timeout, escape, mode switch, teaching suppression, disposal passed')
 } finally { await browser.close() }

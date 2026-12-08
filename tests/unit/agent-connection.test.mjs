@@ -29,6 +29,53 @@ test('task progress uses the current report or pending question, never old runs 
   assert.equal(ui.at(-1).rows[0].progress,undefined)
   c.close()
 })
+test('live taskActivity projects into local running tasks with strict priority and never leaks upstream',async()=>{
+  const f=fixture(),ui=[],up=[]
+  let listener=null,live=null
+  const taskActivity={get:()=>live,subscribe:fn=>{listener=fn;return()=>{listener=null}}}
+  const c=new AgentConnection(f.service,e=>up.push(e),e=>ui.push(e),{taskActivity})
+  const sid='worker-'+'f'.repeat(32)
+  const row={session_id:sid,task_id:'t1',run_id:'r1',state:'running',finished_at:null}
+  const ticket={assignments:[{state:'running'}]}
+  f.source.taskRows=()=>[{...row}]
+  f.source.runtime={store:{tickets:{get:()=>ticket}}}
+  await c.prepare('workspace');c.offer(offer)
+  assert.equal(ui.at(-1).rows[0].progress,undefined)
+
+  // Live thinking pushes immediately via taskActivity subscription
+  live={text:'Think - Also adjust the cream…',updatedAt:1000}
+  listener()
+  assert.equal(ui.at(-1).rows[0].progress,'Think - Also adjust the cream…')
+  assert.ok(!JSON.stringify(up).includes('Also adjust the cream'))
+
+  // Progress report newer than live wins; newer live wins after progress report
+  ticket.assignments[0].report={state:'progress',summary:'第一阶段已完成',at:new Date(2000).toISOString()}
+  c.showTasks()
+  assert.equal(ui.at(-1).rows[0].progress,'第一阶段已完成')
+  live={text:'Pwsh - Re-render green version preview',updatedAt:3000}
+  listener()
+  assert.equal(ui.at(-1).rows[0].progress,'Pwsh - Re-render green version preview')
+
+  // Attention question always overrides live activity
+  ticket.attention={id:'q1',question:'要改成绿色吗？'}
+  c.showTasks()
+  assert.equal(ui.at(-1).rows[0].progress,'要改成绿色吗？')
+
+  // Non-progress report (e.g. ready) always overrides live activity
+  delete ticket.attention
+  ticket.assignments[0].report={state:'ready',summary:'绿色版本已渲染完成',at:new Date(1000).toISOString()}
+  c.showTasks()
+  assert.equal(ui.at(-1).rows[0].progress,'绿色版本已渲染完成')
+
+  // Finished task ignores live activity
+  delete ticket.assignments[0].report
+  row.state='completed';row.finished_at=Date.now()
+  c.showTasks()
+  assert.equal(ui.at(-1).rows[0].progress,undefined)
+  assert.ok(!JSON.stringify(up).includes('Re-render green version preview'))
+  c.close()
+  assert.equal(listener,null)
+})
 test('task presentation is local: replay has no focus, live current run can navigate, other runs cannot',async()=>{
   const f=fixture(),ui=[],up=[],c=new AgentConnection(f.service,e=>up.push(e),e=>ui.push(e))
   f.source.taskRows=()=>[{session_id:'worker-native',task_id:'ticket',run_id:'run1',name:'测试',state:'running'}]

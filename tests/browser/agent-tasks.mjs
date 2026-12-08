@@ -170,6 +170,30 @@ try{
   assert.match(await mirror.locator('[data-task-countdown-label]').innerText(),/^7s 后消失$/)
   assert.equal(await p.evaluate(()=>countdownButton===document.querySelector('[data-task-state=completed]')),true)
   assert.equal(await p.evaluate(()=>countdownRevision===projections.at(-1).panel.revision),true)
+  // Live progress updates reuse buttons in place, keep native revision stable, and clamp long text.
+  await p.evaluate(()=>{
+    window.runningWebButton=document.querySelector('[data-task-state=running]')
+    window.runningNativeButton=document.querySelector('#native-mirror [data-task-state=running]')
+    window.liveRevision=projections.at(-1).panel.revision
+    frame.rows[0].progress='Think - Also adjust the cream to slightly…'
+    panel.update(frame,false);surfaces.sync()
+  })
+  assert.equal(await p.evaluate(()=>runningWebButton===document.querySelector('[data-task-state=running]')),true,'web running button reused in place')
+  assert.equal(await p.evaluate(()=>runningNativeButton===document.querySelector('#native-mirror [data-task-state=running]')),true,'native running button reused in place')
+  assert.equal(await p.evaluate(()=>liveRevision===projections.at(-1).panel.revision),true,'live progress update must not bump native revision')
+  assert.equal(await mirror.locator('[data-task-state=running] [data-task-progress]').innerText(),'Think - Also adjust the cream to slightly…')
+  await p.evaluate(()=>{
+    const m=document.querySelector('#native-mirror')
+    m.style.width='356px'
+    frame.rows[0].progress='超长进度文本测试用于验证桌面悬浮窗任务卡片不会被撑爆。'.repeat(80)
+    panel.update(frame,false);surfaces.sync()
+  })
+  const clamped=await mirror.locator('[data-task-state=running]').evaluate(btn=>{
+    const prog=btn.querySelector('[data-task-progress]')
+    return {btnHeight:btn.getBoundingClientRect().height,progClient:prog.clientHeight,progScroll:prog.scrollHeight}
+  })
+  assert.ok(clamped.btnHeight<120,`native task card height must stay clamped, got ${clamped.btnHeight}`)
+  assert.ok(clamped.progScroll>clamped.progClient,'long native progress must be clamped instead of expanding the card')
   await p.evaluate(()=>{panel.update(frame,false);surfaces.sync()})
   await p.clock.runFor(7200)
   assert.equal(await mirror.locator('[data-task-state=completed]').count(),0)

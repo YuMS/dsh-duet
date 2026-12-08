@@ -14,7 +14,12 @@ export function microphoneConstraints(deviceId = selectedMicrophone()) {
     ...(deviceId ? { deviceId: { exact: deviceId } } : {}) }, video: false }
 }
 
-export function mountMicrophoneSettings({ select, refresh, status }, media = navigator.mediaDevices, storage = browserStorage()) {
+function defaultMediaDevices() {
+  try { return globalThis.frameElement?.__DUET_SETTINGS_MEDIA__?.mediaDevices || navigator.mediaDevices }
+  catch { return navigator.mediaDevices }
+}
+
+export function mountMicrophoneSettings({ select, refresh, status }, media = defaultMediaDevices(), storage = browserStorage()) {
   let disposed = false, revision = 0
   const load = async () => {
     const current = ++revision

@@ -9,16 +9,46 @@ import {avatarGeometry} from '../shared/avatar-activity.mjs'
 const config=window.__DUET_AVATAR__,invoke=(name,args)=>window.__TAURI__.core.invoke(name,args)
 if(!config || !/^ws:\/\/127\.0\.0\.1:\d+\/?$/.test(config.url) || !/^[a-f0-9]{64}$/.test(config.token))throw Error('companion must be started by duet')
 const $=id=>document.getElementById(id),socket=new WebSocket(config.url,[`duet-avatar-${config.token}`])
-let ready=false,failed=false,closed=false,last=Date.now(),model,inputTimer,maskPending=null,maskAgain=false,sizePending=null,appliedSize=null
+let ready=false,failed=false,closed=false,last=Date.now(),model,inputTimer,maskPending=null,maskAgain=false,maskAgainAlpha=false,sizePending=null,appliedSize=null,gpuRecoveryTimer=null
 let desiredSize=avatarSize(config.size)
 let desiredPanel=false, surfaceSide=null,menu,bubbleSize='medium',lastNotice
-let frame={mode:'off',ready:false,rms:0,viseme:'A',text:'',utterance:''},input=null,alphaMask=[],pointerUnlisten,viewportUnlisten
+let frame={mode:'off',ready:false,rms:0,viseme:'A',text:'',utterance:''},input=null,alphaMask=[],maskVersion=0,lastMaskKey='',lastAvatarSize='',pointerUnlisten,viewportUnlisten
 let visibleViewport=null
-let geometryBusy=false,lastGeometry=''
+let geometryBusy=false,lastGeometry='',lastReportedScale=null,lastDpr=devicePixelRatio||1,scaleTimer=null,dprMedia=null,forceResize=false
+const scheduleScaleRefit=()=>{
+  if(closed)return
+  model?.resize?.()
+  clearTimeout(scaleTimer)
+  scaleTimer=setTimeout(()=>{
+    scaleTimer=null
+    if(closed)return
+    model?.resize?.()
+    if(ready)void requestSize(desiredSize,true)
+  },150)
+}
+const onDprChange=()=>{
+  dprMedia=null
+  if(closed)return
+  const nextDpr=devicePixelRatio||1
+  if(Math.abs(nextDpr-lastDpr)>0.001){lastDpr=nextDpr;scheduleScaleRefit()}
+  watchDpr()
+}
+const watchDpr=()=>{
+  if(closed||typeof window.matchMedia!=='function')return
+  try{
+    dprMedia=window.matchMedia(`(resolution: ${devicePixelRatio||1}dppx)`)
+    dprMedia.addEventListener?.('change',onDprChange,{once:true})
+  }catch{dprMedia=null}
+}
+watchDpr()
 async function reportGeometry(){
   if(!ready||closed||geometryBusy)return
   geometryBusy=true
   try{const geometry=await invoke('avatar_geometry'),r=$('avatar').getBoundingClientRect(),s=geometry.scale
+    if(Number.isFinite(s)&&s>0){
+      if(lastReportedScale!==null&&Math.abs(s-lastReportedScale)>0.001){lastReportedScale=s;scheduleScaleRefit()}
+      else if(lastReportedScale===null)lastReportedScale=s
+    }
     const position=avatarGeometry({space:'desktop_physical',total_resolution:geometry.total_resolution,desktop_origin:geometry.desktop_origin,scale:s,avatar_position:{x:geometry.window_origin.x+r.x*s,y:geometry.window_origin.y+r.y*s,width:r.width*s,height:r.height*s}})
     const encoded=JSON.stringify(position);if(position&&encoded!==lastGeometry){lastGeometry=encoded;send({type:'avatar_geometry',position})}
   }catch{}finally{geometryBusy=false}
@@ -97,52 +127,70 @@ const caption=()=>{
   const changed=$('bubble').hidden===Boolean(text)||$('text').textContent!==text
   $('bubble').hidden=!text;$('bubble').dataset.input=String(Boolean(input));$('keyboard').toggleAttribute('hidden',!input)
   if($('text').textContent!==text)$('text').textContent=text
-  if(changed)positionSurface()
+  if(changed){positionSurface();void refreshMask()}
 }
 const clearInput=()=>{clearTimeout(inputTimer);input=null;caption()}
 const controls=()=>{
   for(const b of document.querySelectorAll('[data-mode]')){
     const active=frame.mode===b.dataset.mode
-    b.disabled=false;b.setAttribute('aria-pressed',String(active));b.setAttribute('aria-busy',String(active&&!frame.ready))
-    b.querySelector('[data-connecting-ring]').hidden=!(active&&!frame.ready)
-    b.setAttribute('aria-label',`${active?'关闭':'打开'}${b.dataset.mode==='online'?'交互模式':'播报模式'}`)
-    b.title=active&&!frame.ready?`正在连接${b.dataset.mode==='online'?'交互模式':'播报模式'}`:b.getAttribute('aria-label')
+    const sleeping=active&&b.dataset.mode==='online'&&frame.sleeping===true
+    const waking=sleeping&&frame.waking===true
+    const connecting=(active&&!frame.ready&&!sleeping)||waking
+    b.disabled=false;b.setAttribute('aria-pressed',String(active));b.setAttribute('aria-busy',String(connecting))
+    b.querySelector('[data-connecting-ring]').hidden=!connecting
+    b.setAttribute('aria-label',waking?'正在唤醒交互模式':sleeping?'交互模式休眠中，点击关闭':`${active?'关闭':'打开'}${b.dataset.mode==='online'?'交互模式':'播报模式'}`)
+    b.title=waking?'正在唤醒交互模式…':connecting?`正在连接${b.dataset.mode==='online'?'交互模式':'播报模式'}`:b.getAttribute('aria-label')
+    let badge=b.querySelector('[data-duet-mode-sleep]')
+    if(!badge&&b.dataset.mode==='online'){
+      badge=document.createElement('span');badge.dataset.duetModeSleep='';badge.textContent='zzz';badge.setAttribute('aria-hidden','true')
+      badge.style.cssText='position:absolute;right:-4px;top:-6px;font:650 10px/1 system-ui;letter-spacing:-1px;color:#8ec6ed;pointer-events:none;text-shadow:0 1px 2px #142638';b.append(badge)
+    }
+    if(badge)badge.hidden=!sleeping||waking
   }
-  $('dot').style.color=frame.ready?'#7fd6a6':'#ed9b35'
-  const status=frame.mode==='off'?'语音未开启':!frame.ready?'正在连接…':frame.mode==='online'?'交互模式':'播报模式'
+  $('dot').style.color=frame.ready&&!frame.sleeping?'#7fd6a6':'#ed9b35'
+  const status=frame.mode==='off'?'语音未开启':frame.waking?'正在唤醒…':frame.sleeping?'交互模式休眠':!frame.ready?'正在连接…':frame.mode==='online'?'交互模式':'播报模式'
   if($('status').textContent!==status)$('status').textContent=status
 }
 const close=()=>{
-  if(closed)return;closed=true;menu.dispose();confirmation.dispose();toolbar.dispose();pointerUnlisten?.();viewportUnlisten?.();clearInterval(timer);clearInterval(maskTimer);clearTimeout(inputTimer)
+  if(closed)return;closed=true;menu.dispose();confirmation.dispose();toolbar.dispose();pointerUnlisten?.();viewportUnlisten?.();dprMedia?.removeEventListener?.('change',onDprChange);dprMedia=null;clearInterval(timer);clearTimeout(inputTimer);clearTimeout(scaleTimer);scaleTimer=null;clearTimeout(gpuRecoveryTimer);gpuRecoveryTimer=null
   model?.update({...frame,rms:0,text:''});model?.dispose();socket.close()
   void invoke('hide_avatar').catch(()=>{})
 }
 let nativeVisibility
 const notifyReady=()=>{if(failed)send({type:'failed'});else if(ready)send({type:'ready',protocol:AVATAR_UI_PROTOCOL,...(typeof nativeVisibility?.visible==='boolean'?{window_visible:nativeVisibility.visible,fullscreen_suppressed:nativeVisibility.fullscreen_suppressed===true}:{})})}
+const scheduleGpuRecovery=()=>{if(closed||gpuRecoveryTimer)return;gpuRecoveryTimer=setTimeout(()=>{gpuRecoveryTimer=null;if(!closed)send({type:'gpu_recovery'})},8000)}
 // Serialize native resize and hit-mask updates, including rapid preference changes.
 // The owning page persists the preference; this window never opens a second store.
-const requestSize=size=>{
+const requestSize=(size,force=false)=>{
   desiredSize=avatarSize(size)
-  if(sizePending || desiredSize===appliedSize)return sizePending||Promise.resolve()
+  if(force)forceResize=true
+  if(sizePending || (desiredSize===appliedSize && !forceResize))return sizePending||Promise.resolve()
   sizePending=(async()=>{
     await maskPending
-    while(!closed&&desiredSize!==appliedSize){
+    while(!closed&&(desiredSize!==appliedSize||forceResize)){
+      forceResize=false
       // Reserve a stable transparent carrier before showing the window.
       // Popup open/close and countdown updates must never move the avatar.
       const target=desiredSize,panel=true,result=await invoke('set_avatar_size',{size:target,panel})
       if(!result||!Number.isFinite(result.scale)||result.scale<=0||result.scale>1)throw Error('invalid_avatar_layout')
-      $('shell').style.transform=`scale(${result.fit??1})`;$('shell').dataset.panel=String(panel);$('stage').dataset.size=target
+      const fit=Number.isFinite(result.fit)&&Math.abs(result.fit-1)>0.001?result.fit:1
+      $('shell').style.transform=fit===1?'none':`scale(${fit})`;$('shell').dataset.panel=String(panel);$('stage').dataset.size=target
       $('stage').style.setProperty('--scale',result.scale)
       sizeButton($('size'),target);appliedSize=target
+      model?.resize?.()
       toolbar.refresh();positionSurface()
     }
-  })().catch(()=>{failed=true;send({type:'failed'});close()}).finally(()=>{sizePending=null})
+  })().catch(()=>{failed=true;send({type:'failed'});close()}).finally(()=>{sizePending=null;if(!closed&&ready){lastMaskKey='';void refreshMask(true)}})
   return sizePending
 }
 try{model=mountAvatarRenderer($('avatar'),{modelURL:'./character.glb',onReady(){
-  void Promise.all([pointerReady,requestSize(desiredSize)]).then(async()=>{if(closed||failed)return;nativeVisibility=await invoke('show_avatar');if(closed)return;ready=true;await refreshMask();if(closed)return;notifyReady()})
+  void Promise.all([pointerReady,requestSize(desiredSize)]).then(async()=>{if(closed||failed)return;nativeVisibility=await invoke('show_avatar');if(closed)return;ready=true;lastMaskKey='';await refreshMask(true);if(closed)return;notifyReady()})
     .catch(()=>{failed=true;send({type:'failed'});close()})
-},onError(){failed=true;notifyReady()}})}catch{failed=true}
+},onError(){failed=true;notifyReady()},onContextLost(){scheduleGpuRecovery()},onContextRestored({degradedFromHardware}={}){
+  clearTimeout(gpuRecoveryTimer);gpuRecoveryTimer=null
+  if(degradedFromHardware)scheduleGpuRecovery()
+  lastMaskKey='';void refreshMask(true)
+}})}catch{failed=true}
 socket.onopen=notifyReady
 const liveness=new AvatarHeartbeat(1000)
 socket.onmessage=e=>{
@@ -158,7 +206,9 @@ socket.onmessage=e=>{
     }else if(message.type==='clear_input_effect'){clearInput()}
     else if(message.type==='surface'){surface.update(message);last=Date.now()}
     else if(message.type==='local_state'){
+      const prevBubble=bubbleSize
       menu.update(message);bubbleSize=message.bubble;positionSurface();last=Date.now()
+      if(bubbleSize!==prevBubble&&!$('bubble').hidden)void refreshMask()
       if(message.toast&&message.toast!==lastNotice&&frame.mode==='off'&&message.items.find(i=>i.id===message.toast)?.status==='completed')
         model?.update({...frame,text:'完成了',utterance:'notice-'+message.toast})
       lastNotice=message.toast
@@ -177,25 +227,47 @@ const timer=setInterval(()=>{
   void reportGeometry()
 },1000)
 const rect=node=>{const r=node.getBoundingClientRect();return[r.x,r.y,r.width,r.height]}
-function refreshMask(){
+function refreshMask(recomputeAlpha=false){
   if(!ready||sizePending||closed||document.hidden)return
-  if(maskPending){maskAgain=true;return maskPending}
+  if(maskPending){maskAgain=true;if(recomputeAlpha)maskAgainAlpha=true;return maskPending}
+  let nextAlpha=recomputeAlpha
   maskPending=(async()=>{
+    await Promise.resolve()
     do{
       maskAgain=false
+      const wantAlpha=nextAlpha;nextAlpha=false
       if(closed||sizePending||document.hidden)break
+      const avatarRect=rect($('avatar'))
+      const sizeKey=`${avatarRect[2]}x${avatarRect[3]}`
+      const needAlpha=wantAlpha||alphaMask.length!==48*64||(avatarRect[2]>0&&avatarRect[3]>0&&sizeKey!==lastAvatarSize)
+      if(needAlpha){
+        alphaMask=model.hitMask();maskVersion++
+        if(avatarRect[2]>0&&avatarRect[3]>0)lastAvatarSize=sizeKey
+      }
       const regions=confirmation.element?[rect(confirmation.element)]:menu.active?[[0,0,innerWidth,innerHeight]]:[...toolbar.regions(),...($('bubble').hidden?[]:[rect($('bubble'))]),...($('surface').hidden?[]:[rect($('surface'))]),...menu.regions()]
-      alphaMask=model.hitMask()
-      await invoke('avatar_hit_mask',{mask:alphaMask,avatar:rect($('avatar')),regions})
+      const key=JSON.stringify([maskVersion,avatarRect,regions])
+      if(key!==lastMaskKey){
+        await invoke('avatar_hit_mask',{mask:alphaMask,avatar:avatarRect,regions})
+        lastMaskKey=key
+      }
+      if(maskAgain){nextAlpha=maskAgainAlpha;maskAgainAlpha=false}
     }while(maskAgain)
-  })().catch(()=>{}).finally(()=>{maskPending=null})
+  })().catch(()=>{lastMaskKey=''}).finally(()=>{
+    maskPending=null
+    if(maskAgain&&!closed&&ready&&!sizePending&&!document.hidden){
+      const alpha=maskAgainAlpha;maskAgain=false;maskAgainAlpha=false
+      void refreshMask(alpha)
+    }
+  })
   return maskPending
 }
-const maskTimer=setInterval(()=>{if(!maskPending)void refreshMask()},350)
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)void refreshMask()})
 for(const b of document.querySelectorAll('[data-mode]')){
   const ring=document.createElement('span');ring.dataset.connectingRing='';ring.hidden=true
   ring.innerHTML='<svg viewBox="0 0 30 30" preserveAspectRatio="none" aria-hidden="true"><rect x="1" y="1" width="28" height="28" rx="7" pathLength="100"/></svg>';b.append(ring)
-  b.onclick=()=>send({type:'mode',mode:b.dataset.mode})
+  b.onclick=()=>{
+    send({type:'mode',mode:b.dataset.mode})
+  }
 }
 $('close').onclick=async()=>{if(await confirmation.ask()&&!closed){send({type:'hide'});close()}}
 $('size').onclick=()=>send({type:'size',size:nextAvatarSize(appliedSize||desiredSize)})
@@ -207,6 +279,17 @@ $('avatar').onpointerdown=e=>{if(e.button===0&&!e.ctrlKey&&!menu.active)down={x:
 $('avatar').onpointermove=e=>{
   if(down&&!menu.active&&e.buttons===1&&Math.hypot(e.clientX-down.x,e.clientY-down.y)>4){down=null;void invoke('drag_avatar').catch(()=>{})}
 }
-window.addEventListener('pointerup',()=>{down=null});window.addEventListener('blur',()=>{down=null})
-window.addEventListener('resize',()=>{positionSurface();void refreshMask()})
+window.addEventListener('pointerup',e=>{
+  if(down&&!menu.active&&e.button===0&&Math.hypot(e.clientX-down.x,e.clientY-down.y)<=4&&frame.mode==='online'&&frame.sleeping&&!frame.waking){
+    send({type:'wake'})
+  }
+  down=null
+});window.addEventListener('blur',()=>{down=null})
+window.addEventListener('resize',()=>{
+  const nextDpr=devicePixelRatio||1
+  if(Math.abs(nextDpr-lastDpr)>0.001){lastDpr=nextDpr;scheduleScaleRefit()}
+  positionSurface()
+  const r=rect($('avatar')),sizeChanged=r[2]>0&&r[3]>0&&`${r[2]}x${r[3]}`!==lastAvatarSize
+  void refreshMask(sizeChanged)
+})
 window.addEventListener('pagehide',close,{once:true})

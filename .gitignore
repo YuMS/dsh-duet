@@ -15,6 +15,7 @@ desktop/bin/
 # Original reference/demo materials.
 assets/dsh-v1-desktop-demo/
 assets/DSH-v1-video-resource-pack.zip
+assets/DSH-desktop-demo-*.zip*
 
 # Verified resource cache and generated release assets.
 .cache/avatar-assets/

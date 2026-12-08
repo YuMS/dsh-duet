@@ -211,8 +211,8 @@ function makeHarness({ forkError, modernWorkspaces = false, rows=[{ id: 'ws-sele
     return listener(payload, () => Promise.resolve(delegated))
   }
 
-  const emitSession = (type, data, sessionId = 's1') => listeners.get('session/event')(
-    { id: sessionId }, { type, data, time: Date.now() },
+  const emitSession = (type, data, sessionId = 's1', header) => listeners.get('session/event')(
+    header ? { id: sessionId, header } : { id: sessionId }, { type, data, time: Date.now() },
   )
   return { prompted, request, emitWaterfall, emitSession, creations, workspacePaths }
 }
@@ -370,6 +370,26 @@ for (const origin of ['harness_ui', 'duplex_control']) {
     assert.equal((await request('GET', `/duplex-control/api/results?after=${body.next_cursor}`)).body.results.length, 0)
   })
 }
+
+test('subagent sessions do not create user-facing result notifications, while forked user sessions still broadcast', async () => {
+  const { request, emitSession } = makeHarness()
+  const runTurn = (sid, text, reply, header) => {
+    emitSession('turn/start', { turn: 1 }, sid, header)
+    emitSession('user/message', { source: { kind: 'user', rpcId: `req-${sid}` }, content: [{ type: 'text', text }] }, sid, header)
+    emitSession('assistant/message', { turn: 1, step: 1, stream: [], message: { content: [{ type: 'text', text: reply }] } }, sid, header)
+    emitSession('turn/end', { turn: 1, reason: { kind: 'completed' } }, sid, header)
+  }
+  runTurn('sub1', '后台 sleep 20s', '子任务完成了', { origin: 'subagent', parentSession: 'worker-1', delegationDepth: 1 })
+  runTurn('sub2', '嵌套子任务', '嵌套完成', { delegationDepth: 2 })
+  assert.equal((await request('GET', '/duplex-control/api/results?after=0')).body.results.length, 0)
+
+  runTurn('fork1', '分叉后继续', '分叉结果', { parentSession: 's1', isSeeded: true })
+  const { body } = await request('GET', '/duplex-control/api/results?after=0')
+  assert.equal(body.results.length, 1)
+  assert.equal(body.results[0].session_id, 'fork1')
+  assert.equal(body.results[0].result, '分叉结果')
+  assert.equal(body.results[0].status, 'succeeded')
+})
 
 test('v7 focused read returns compact-state source and rejects a changed focus', async () => {
   const { request } = makeHarness()

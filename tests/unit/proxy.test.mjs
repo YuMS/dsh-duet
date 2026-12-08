@@ -62,11 +62,40 @@ async function fixture(t, rejectStatus, overrides = {}) {
     wss.close()
     await Promise.all([new Promise(r => host.close(r)), new Promise(r => upstream.close(r))])
   })
-  return { connections, messages, headers, diagnosticUploads, reload(){stop();stop=install();return stop}, connect(mode = 'tts_only', version = '0.1.0', protocols, environment = {}) {
+  return { connections, messages, headers, diagnosticUploads, reportDiagnostic:(req,row)=>stop.reportDiagnostic(req,row), reload(){stop();stop=install();return stop}, connect(mode = 'tts_only', version = '0.1.0', protocols, environment = {}) {
     const query=new URLSearchParams({...environment,mode,plugin_version:version})
     return new WebSocket(`ws://127.0.0.1:${host.address().port}/duplex-control/voice/ws?${query}`, protocols)
   } }
 }
+
+for(const mode of ['online','tts_only'])test(mode+' agent startup failure uploads without a Router handshake',async t=>{
+  const f=await fixture(t,null,{workMode:()=> 'agent',agentService:()=>({open:async()=>{
+    throw Error('cannot get property "llm" without inject')
+  }})})
+  const ws=f.connect(mode,PLUGIN_VERSION,undefined,{client_trace_id:'startup-'+mode,page_id:'p'})
+  await once(ws,'open')
+  const failed=next(ws);ws.send(JSON.stringify({type:'session.update',workspace_id:'w'}))
+  assert.equal((await failed).type,'error')
+  await once(ws,'close')
+  for(let i=0;i<100&&!f.diagnosticUploads.length;i++)await new Promise(r=>setTimeout(r,10))
+  assert.ok(f.diagnosticUploads.length)
+  assert.equal(f.diagnosticUploads[0].ticket,undefined)
+  assert.equal(f.diagnosticUploads[0].attempt.mode,mode)
+  assert.ok(f.diagnosticUploads.flatMap(b=>b.events).some(e=>e.code==='dsh_dependency_unavailable'&&e.phase==='agent_prepare'))
+  assert.equal(f.messages.length,0,'no task or voice session is submitted on an initialization failure')
+})
+
+test('browser opening failure before local websocket is reported with page ownership',async t=>{
+  const f=await fixture(t)
+  const row={event:'browser.open_failed',client_trace_id:'before-ws',page_id:'page',mode:'online',
+    plugin_version:PLUGIN_VERSION,host_kind:'desktop',code:'voice_config_unavailable',phase:'configuration'}
+  assert.equal(f.reportDiagnostic({headers:{}},row),true)
+  assert.equal(f.reportDiagnostic({headers:{}},{...row,page_id:'other'}),false)
+  for(let i=0;i<100&&!f.diagnosticUploads.length;i++)await new Promise(r=>setTimeout(r,10))
+  assert.equal(f.diagnosticUploads[0].attempt.client_trace_id,'before-ws')
+  assert.equal(f.diagnosticUploads[0].events[0].code,'voice_config_unavailable')
+  assert.equal(f.connections.length,0)
+})
 
 const next = ws => once(ws, 'message').then(([raw]) => JSON.parse(raw))
 
@@ -524,4 +553,51 @@ test('cookie-stripping Desktop sends signed WS identity, receives a rating ticke
   assert.equal((await response).feedback_session_ticket,undefined)
   assert.equal(f.messages.at(-1).client.anonymous_user_id,undefined)
   ws.close();await once(ws,'close')
+})
+
+test('single-connection sleep_standby_v1 gates binary audio during sleep while preserving harness_sync_v1', async t => {
+  const f = await fixture(t)
+  const ws = f.connect('online')
+  await once(ws, 'open')
+  const created = next(ws)
+  ws.send(JSON.stringify({
+    type: 'session.update',
+    client: { sleep_protocol: 'sleep_standby_v1' },
+    session: { idle_sleep_ms: 30_000 },
+  }))
+  assert.equal((await created).type, 'session.created')
+  assert.equal(f.messages[0].client.sleep_protocol, 'sleep_standby_v1')
+  assert.equal(f.messages[0].session.idle_sleep_ms, 30_000)
+
+  const upstream = f.connections[0]
+  let binaryCount = 0
+  upstream.on('message', (_data, binary) => { if (binary) binaryCount++ })
+  ws.send(Buffer.alloc(320))
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(binaryCount, 1)
+
+  const sleepEvt = next(ws)
+  upstream.send(JSON.stringify({ type: 'session.sleep', reason: 'interaction_idle', idle_ms: 30_000 }))
+  assert.equal((await sleepEvt).type, 'session.sleep')
+
+  // In-flight binary audio during sleep is silently dropped, never closing the socket.
+  ws.send(Buffer.alloc(320))
+  ws.send(JSON.stringify({ type: 'session.sleep_policy.update', idle_sleep_ms: 60_000 }))
+  ws.send(JSON.stringify({
+    type: 'session.wake', wake_id: 'w1', reason: 'wake_word',
+    wake_context: { sample_rate: 16000, pre_roll_samples: 480000, wake_start_sample: 460000, wake_end_sample: 475000, keyword: 'duet', score: 0.42, threshold: 0.25 },
+  }))
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(binaryCount, 1, 'sleeping proxy drops binary PCM instead of forwarding upstream')
+  assert.equal(ws.readyState, WebSocket.OPEN)
+  assert.ok(f.messages.some(m => m.type === 'session.sleep_policy.update' && m.idle_sleep_ms === 60_000))
+  assert.ok(f.messages.some(m => m.type === 'session.wake' && m.wake_id === 'w1' && m.wake_context.wake_end_sample === 475000))
+
+  const wokenEvt = next(ws)
+  upstream.send(JSON.stringify({ type: 'session.woken', wake_id: 'w1' }))
+  assert.equal((await wokenEvt).type, 'session.woken')
+  ws.send(Buffer.alloc(320))
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(binaryCount, 2, 'woken proxy resumes forwarding binary PCM on the same socket')
+  ws.close(); await once(ws, 'close')
 })

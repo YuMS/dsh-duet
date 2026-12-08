@@ -1,11 +1,30 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { diagnosticPayload, browserOperatingSystem } from '../../src/shared/diagnostics.mjs'
+import { diagnosticPayload, diagnosticFailure, browserOperatingSystem } from '../../src/shared/diagnostics.mjs'
 import { ConnectionDiagnostics, DiagnosticOutbox } from '../../src/host/diagnostics.mjs'
 import { mkdtempSync, readdirSync, statSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DuetState } from '../../src/shared/state.mjs'
+
+test('voice avatar snapshots survive the diagnostic outbox with bounded structural fields', async () => {
+  const avatar={protocol:'avatar_voice_v1',sequence:2,enabled:true,visible:true,presentation:'desktop'}
+  const value={event:'browser.avatar_state',event_id:'avatar2',elapsed_ms:123,
+    voice_session_id:'voice1',avatar_state:{...avatar,title:'private'}}
+  assert.deepEqual(diagnosticPayload(value).avatar_state,avatar)
+  assert.equal(diagnosticPayload({...value,avatar_state:{...avatar,visible:1}}).avatar_state,undefined)
+  assert.equal(diagnosticPayload({...value,avatar_state:{...avatar,sequence:-1}}).avatar_state,undefined)
+  let body
+  const d=new ConnectionDiagnostics({client_trace_id:'owner',page_id:'page',voice_session_id:'real'},async(_url,opts)=>{
+    body=JSON.parse(opts.body);return {ok:true}
+  })
+  d.add(value)
+  d.offer({protocol:'client_diagnostics_v1',ticket:'test'},{},'wss://example.test/ws')
+  await d.flush();clearTimeout(d.timer)
+  assert.deepEqual(body.events[0].avatar_state,avatar)
+  assert.equal(body.events[0].voice_session_id,'real')
+  assert.equal(body.events[0].client_trace_id,'owner')
+})
 
 test('coarse browser OS detection works without collecting detailed user agent', () => {
   for (const [nav, expected] of [
@@ -65,7 +84,7 @@ test('remote upload is capability-gated, bounded, deduplicated and best effort',
   assert.equal(d.failures,3)
 })
 
-test('close reasons distinguish switching, user stop, idle, errors and unmount',async()=>{
+test('close reasons distinguish switching, user stop, errors and unmount while retaining idle_release whitelist',async()=>{
   const reasons=[]
   let now=0
   const state=new DuetState({now:()=>now,connect:()=>({close:async d=>reasons.push(d),playing:()=>false})})
@@ -73,8 +92,9 @@ test('close reasons distinguish switching, user stop, idle, errors and unmount',
   await state.setMode('online');state.fail('microphone_unavailable');await state.retiring
   await state.setMode('tts_only');state.hidden=true;state.tick();now=61000;state.tick();await state.retiring
   await state.setMode('online');await state.dispose()
-  assert.deepEqual(reasons.map(r=>r.reason),['mode_switch','user_off','error','idle_release','unmount'])
+  assert.deepEqual(reasons.map(r=>r.reason),['mode_switch','user_off','error','mode_switch','unmount'])
   assert.equal(reasons[2].code,'microphone_unavailable')
+  assert.equal(diagnosticPayload({event:'browser.connection_close',reason:'idle_release'}).reason,'idle_release')
 })
 
 test('failed terminal diagnostics survive restart and keep their idempotency IDs', async()=>{
@@ -131,4 +151,51 @@ test('normal telemetry cannot consume the terminal event reserve',()=>{
   assert.equal(d.count,80)
   d.add({event:'proxy.browser_closed',code:1006})
   assert.equal(d.count,81)
+})
+
+test('startup failure can upload without a voice ticket and survives host restart', async()=>{
+  const root=mkdtempSync(join(tmpdir(),'duet-startup-outbox-'))
+  let box,recovered
+  const metadata={mode:'online',client_trace_id:'startup-test',page_id:'page',plugin_version:'0.3.5',
+    host_version:'0.3.5',dsh_version:'0.2.2-alpha.3',host_kind:'desktop',client_os:'macos',host_os:'macos'}
+  try {
+    box=new DiagnosticOutbox({root,fetcher:async()=>{throw Error('offline')}})
+    const d=new ConnectionDiagnostics(metadata,box.fetcher,box)
+    d.arm({authorization:'test-auth'},'wss://example.test/ws?discard=1')
+    d.add({event:'browser.connection_start'})
+    await d.flush();assert.equal(d.attempts,0,'arming does not make an extra request on success')
+    d.add({event:'proxy.failed',event_id:'failure',...diagnosticFailure(Error('cannot get property "llm" without inject'),'agent_prepare')})
+    await d.flush();clearTimeout(d.timer);d.timer=null
+    assert.equal(d.pending.length,2)
+    assert.equal(readdirSync(root).length,1)
+    box.dispose()
+    const sent=[]
+    recovered=new DiagnosticOutbox({root,isOwnerAlive:()=>false,fetcher:async(url,options)=>{
+      sent.push({url,options,body:JSON.parse(options.body)});return {ok:true,status:200}
+    }})
+    const restored=[...recovered.active][0]
+    clearTimeout(restored.timer);restored.timer=null
+    await restored.flush()
+    assert.equal(sent[0].url,'https://example.test/client-diagnostics')
+    assert.equal(sent[0].body.ticket,undefined)
+    assert.equal(sent[0].body.attempt.protocol,'duet_connection_attempt_v1')
+    assert.equal(sent[0].body.attempt.dsh_version,metadata.dsh_version)
+    assert.equal(sent[0].body.events[1].code,'dsh_dependency_unavailable')
+    assert.equal(sent[0].body.events[1].phase,'agent_prepare')
+    assert.equal(sent[0].body.events[1].event_id,'failure')
+    assert.ok(!JSON.stringify(sent[0].body).includes('cannot get property'))
+    assert.equal(readdirSync(root).length,0)
+  } finally {box?.dispose();recovered?.dispose();rmSync(root,{recursive:true,force:true})}
+})
+
+test('normal voice diagnostics keep the signed ticket instead of creating an attempt',async()=>{
+  let body
+  const d=new ConnectionDiagnostics({mode:'tts_only',client_trace_id:'t',page_id:'p'},async(_url,options)=>{
+    body=JSON.parse(options.body);return {ok:true}
+  })
+  d.arm({},'wss://default.example/ws')
+  d.offer({protocol:'client_diagnostics_v1',ticket:'signed'},{},'wss://selected.example/ws')
+  d.add({event:'proxy.failed',code:'test_error'})
+  await d.flush();clearTimeout(d.timer)
+  assert.equal(body.ticket,'signed');assert.equal(body.attempt,undefined)
 })

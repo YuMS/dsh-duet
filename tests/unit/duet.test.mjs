@@ -95,24 +95,21 @@ test('mic/speaker transitions recreate and close every old connection', async ()
   assert.ok(f.connections.every(c => c.closed))
 })
 
-test('background no-running countdown releases only tts_only and wakes for fast results', async () => {
+test('background broadcast stays connected without idle auto-disconnect and delivers results', async () => {
   const f = fixture()
   await f.state.toggleSpeaker()
+  f.connections[0].receive({ type: 'ready' })
   f.state.update({ hidden: true, running: false, state: {} })
-  f.advance(IDLE_RELEASE_MS - 1)
-  assert.equal(f.state.suspended, false)
-  f.advance(1)
+  f.advance(IDLE_RELEASE_MS * 3)
   await flush()
   assert.equal(f.state.mode, 'tts_only')
-  assert.equal(f.state.suspended, true)
-  assert.ok(f.connections[0].closed)
-  f.state.update({ hidden: false, running: false, state: {} })
-  assert.equal(f.connections.length, 1) // foreground alone doesn't silently reacquire
+  assert.equal(f.state.suspended, false)
+  assert.equal(f.connections.length, 1)
+  assert.equal(f.connections[0].closed, false)
   f.state.update({ hidden: true, running: false, state: {}, results: [{ type: 'external_message', message_id: 'fast', text: '完成' }] })
   await flush()
-  assert.equal(f.connections.length, 2)
-  f.connections[1].receive({ type: 'ready' })
-  assert.equal(f.connections[1].messages[0].message_id, 'fast')
+  assert.equal(f.connections.length, 1)
+  assert.equal(f.connections[0].messages[0].message_id, 'fast')
 })
 
 test('running jobs reset idle clock and online never auto-disconnects', async () => {
@@ -179,7 +176,9 @@ test('server compatibility is a configured semver range, missing and future vers
   assert.equal(compatibleVersion('0.2.99'), true)
   assert.equal(compatibleVersion('0.3.0'), true)
   assert.equal(compatibleVersion('0.3.99'), true)
-  assert.equal(compatibleVersion('0.4.0'), false)
+  assert.equal(compatibleVersion('0.4.0'), true)
+  assert.equal(compatibleVersion('0.4.99'), true)
+  assert.equal(compatibleVersion('0.5.0'), false)
   assert.equal(compatibleVersion('0.2.0', '0.1.0', '0.2.0'), false)
   assert.equal(compatibleVersion('0.8.3', '0.8.2', '0.9.0'), true)
   const state = { composer_state: { text: '未发送草稿' } }

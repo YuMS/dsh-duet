@@ -5,7 +5,8 @@ import {dshHostKind, diagnosticPayload} from '../../src/shared/diagnostics.mjs'
 
 test('version comes from the actual CLI package, not neighbouring dependencies',()=>{
   const io={realpathSync:()=>'/runtime/dsh/lib/bin.js',readFileSync:path=>{
-    if(path==='/runtime/dsh/package.json')return JSON.stringify({name:'@deepseek-ai/dsh',version:'0.2.2-rc.5'})
+    const p=path.replaceAll('\\','/')
+    if(p==='/runtime/dsh/package.json')return JSON.stringify({name:'@deepseek-ai/dsh',version:'0.2.2-rc.5'})
     return JSON.stringify({name:'unrelated',version:'99.0.0'})
   }}
   assert.equal(runningDshVersion('symlink',io),'0.2.2-rc.5')
@@ -23,8 +24,9 @@ test('DSH surface is independent of avatar presentation; diagnostics retain boun
 })
 test('Desktop resolves the CLI in its own bundled runtime, not the plugin dependencies',()=>{
   const io={realpathSync:()=>'/desktop-host/lib/index.js',readFileSync:path=>{
-    if (path === '/desktop-host/package.json') return '{"name":"@deepseek-ai/dsh-desktop-host","version":"0.2.2-rc.5"}'
-    if (path === '/desktop/runtime/node_modules/@deepseek-ai/dsh/package.json') return '{"name":"@deepseek-ai/dsh","version":"0.2.2-rc.5"}'
+    const p=path.replaceAll('\\','/')
+    if (p === '/desktop-host/package.json') return '{"name":"@deepseek-ai/dsh-desktop-host","version":"0.2.2-rc.5"}'
+    if (p === '/desktop/runtime/node_modules/@deepseek-ai/dsh/package.json') return '{"name":"@deepseek-ai/dsh","version":"0.2.2-rc.5"}'
     throw Error('missing')
   }}
   assert.equal(runningDshVersion('entry',io,'/desktop/runtime'),'0.2.2-rc.5')

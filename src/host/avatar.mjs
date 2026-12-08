@@ -24,7 +24,7 @@ export function sameSecret(a, b) {
 }
 
 /** Private, loopback-only IPC. The companion never receives DSH/server credentials. */
-export async function launchAvatar({onCommand,onExit,signal,size,ownerKind='browser'}, {spawnImpl=spawn, binary=avatarBinary(), env=process.env, assets=desktopAssetsPath,platform=process.platform}={}) {
+export async function launchAvatar({onCommand,onExit,signal,size,ownerKind='browser',allowGpuRecovery=()=>true}, {spawnImpl=spawn, binary=avatarBinary(), env=process.env, assets=desktopAssetsPath,platform=process.platform}={}) {
   if(!binary)throw Error('desktop_platform_unsupported')
   if(process.platform==='linux'&&!env.DISPLAY&&!env.WAYLAND_DISPLAY)throw Error('desktop_display_unavailable')
   try{accessSync(binary,constants.X_OK)}catch{throw Error('desktop_helper_missing')}
@@ -71,8 +71,10 @@ export async function launchAvatar({onCommand,onExit,signal,size,ownerKind='brow
           else if(ready&&msg.type==='menu_action')onCommand(avatarMenuAction(msg))
           else if(ready&&msg.type==='avatar_geometry')onCommand({type:'avatar_geometry',position:avatarGeometry(msg.position)})
           else if(ready&&msg.type==='mode'&&['online','tts_only'].includes(msg.mode))onCommand(msg)
+          else if(ready&&msg.type==='wake')onCommand({type:'wake'})
           else if(ready&&msg.type==='size'&&Object.hasOwn(AVATAR_SIZES,msg.size))onCommand({type:'size',size:msg.size})
           else if(msg.type==='hide')onCommand({type:'hide'})
+          else if(ready&&msg.type==='gpu_recovery'){if(allowGpuRecovery())fail('desktop_gpu_recovery')}
           else if(msg.type==='failed')fail('desktop_renderer_failed')
           else if(msg.type!=='alive')ws.close(1008)
         }catch{ws.close(1008)}
@@ -98,9 +100,17 @@ export async function launchAvatar({onCommand,onExit,signal,size,ownerKind='brow
 }
 
 /** Exactly one owning DSH page per Host; other pages cannot drive its companion. */
-export function registerAvatarHost(ctx, {launch=launchAvatar}={}) {
+export function registerAvatarHost(ctx, {launch=launchAvatar,now=Date.now}={}) {
   const server=new WebSocketServer({noServer:true,maxPayload:65536}),clients=new Set()
-  let owner=null,closed=false
+  let owner=null,closed=false,gpuRecoveries=[]
+  const allowGpuRecovery=()=>{
+    const t=now()
+    gpuRecoveries=gpuRecoveries.filter(ts=>t-ts<600000)
+    if(gpuRecoveries.length>=2)return false
+    if(gpuRecoveries.length&&t-gpuRecoveries.at(-1)<30000)return false
+    gpuRecoveries.push(t)
+    return true
+  }
   const unregister=ctx.webServer.registerUpgrade({path:'/duet/avatar/ws',handler(req,socket,head,peer){
     let allowed=!req.headers.origin
     try{if(req.headers.origin)allowed=new URL(req.headers.origin).host===req.headers.host}catch{}
@@ -126,7 +136,7 @@ export function registerAvatarHost(ctx, {launch=launchAvatar}={}) {
             if(owner&&owner!==ws){send({type:'fallback',reason:'desktop_in_use'});return}
             owner=ws;starting=true
             try{
-              const created=await launch({signal:lifetime.signal,size:avatarSize(msg.size),ownerKind:msg.owner_kind,onCommand:send,onExit:reason=>{helper=null;if(owner===ws)owner=null;send({type:'fallback',reason})}})
+              const created=await launch({signal:lifetime.signal,size:avatarSize(msg.size),ownerKind:msg.owner_kind,allowGpuRecovery,onCommand:send,onExit:reason=>{helper=null;if(owner===ws)owner=null;send({type:'fallback',reason})}})
               if(ended||closed||owner!==ws){created.close();return}
               helper=created;send({type:'desktop_ready'})
             }catch(error){if(owner===ws)owner=null;send({type:'fallback',reason:error.message})}

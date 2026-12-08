@@ -3,7 +3,7 @@ import { requestRejection } from './auth.mjs'
 import { createRequire } from 'node:module'
 import { DuetTrace } from './trace.mjs'
 import { ConnectionDiagnostics, acquireHostDiagnostics } from './diagnostics.mjs'
-import { DIAGNOSTICS_PROTOCOL } from '../shared/diagnostics.mjs'
+import { DIAGNOSTICS_PROTOCOL, diagnosticPayload, diagnosticFailure, isConnectionFailure } from '../shared/diagnostics.mjs'
 import { PLUGIN_VERSION } from '../shared/state.mjs'
 import { duetEnv } from './environment.mjs'
 import { EndpointDiscovery, connectEndpoint } from './endpoint-discovery.mjs'
@@ -18,7 +18,7 @@ import { DEFAULT_DUET_URL, publicServiceAuthorization } from './service-defaults
 export { DEFAULT_DUET_URL } from './service-defaults.mjs'
 const require = createRequire(import.meta.url)
 
-export function compatibleVersion(version, min = '0.1.0', maxExclusive = '0.4.0') {
+export function compatibleVersion(version, min = '0.1.0', maxExclusive = '0.5.0') {
   const parse = v => /^\d+\.\d+\.\d+$/.test(v || '') ? v.split('.').map(Number) : null
   const compare = (a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]
   const v = parse(version), low = parse(min), high = parse(maxExclusive)
@@ -32,7 +32,7 @@ export function duetConfig(env = process.env) {
   }
   return {
     min_version: duetEnv('MIN_VERSION', env) || '0.1.0',
-    max_version_exclusive: duetEnv('MAX_VERSION_EXCLUSIVE', env) || '0.4.0',
+    max_version_exclusive: duetEnv('MAX_VERSION_EXCLUSIVE', env) || '0.5.0',
     control_transport: duetEnv('CONTROL_TRANSPORT', env) || 'client_rpc_v1',
     authorization: publicServiceAuthorization(endpoints),
     endpoints,
@@ -68,6 +68,21 @@ export function registerDuetProxy(ctx, config = duetConfig(), feedback = null, c
   const connections = new Map()
   const {reporters, outbox:diagnosticOutbox, release:releaseDiagnostics} =
     acquireHostDiagnostics(ctx.webServer, config.diagnosticOptions)
+  const reporterFor = (metadata, user, connected = false) => {
+    const existing = reporters.get(metadata.client_trace_id)
+    if (existing) return existing.page_id === metadata.page_id && existing.user === user ? existing : null
+    if (reporters.size >= 128 && !connected) return null
+    const diagnostics = new ConnectionDiagnostics({client_trace_id:metadata.client_trace_id,
+      page_id:metadata.page_id, plugin_version:metadata.version, host_version:PLUGIN_VERSION,
+      client_os:metadata.client_os, host_os:metadata.host_os, host_kind:metadata.host_kind,
+      dsh_version:metadata.dsh_version, mode:metadata.mode},diagnosticOutbox.fetcher,diagnosticOutbox)
+    diagnostics.arm(config,config.endpoints[metadata.mode])
+    const entry = {diagnostics,page_id:metadata.page_id,user}
+    reporters.set(metadata.client_trace_id,entry)
+    const timer=setTimeout(()=>{if(reporters.get(metadata.client_trace_id)===entry && !entry.connected)reporters.delete(metadata.client_trace_id)},120000)
+    timer.unref()
+    return entry
+  }
   const stop = ctx.webServer.registerUpgrade({
     path: '/duplex-control/voice/ws',
     handler(req, socket, head, peer) {
@@ -104,41 +119,40 @@ export function registerDuetProxy(ctx, config = duetConfig(), feedback = null, c
         let state = null
         let initialized = false
         let terminal = false
-        const fail = code => {
+        let sleeping = false
+        let sleepProtocol = false
+        const fail = (code, phase = 'opening') => {
           if (terminal) return
           terminal = true
           opening.abort()
           trace.event('proxy.failed', { code })
-          diagnostics?.add({event:'proxy.failed',code})
+          diagnostics?.add({event:'proxy.failed',...diagnosticFailure(code,phase)})
           if (front.readyState === WebSocket.OPEN) front.send(JSON.stringify({ type: 'error', error: { code } }))
           front.close(code === 'capacity_exhausted' ? 1013 : 1008)
           back?.close()
           agentConnection?.close()
         }
         const mode = params.get('mode')
+        let anonymousUserId
+        try{anonymousUserId=feedback?.user(req)}catch{ /* Identity is optional, not admission. */ }
+        const clientMetadata={...sessionMetadata(params,['online','tts_only'].includes(mode)?mode:'online',anonymousUserId),work_mode:agentMode?'agent':'direct',
+          ...(agentMode?{agent_trace_protocol:'duet_trace_v1'}:{}),
+          work_protocol:agentMode?'duet_agent_v1':'harness_direct_v1'}
+        const reporter = reporterFor(clientMetadata,anonymousUserId,true)
+        if (!reporter) { fail('voice_diagnostics_busy'); return }
+        reporter.connected = true
+        diagnostics = reporter.diagnostics
+        // Allow keepalive HTTP diagnostics to arrive after the browser socket closed.
+        front.once('close', () => { const timer=setTimeout(()=>{
+          if (reporters.get(clientMetadata.client_trace_id) === reporter) reporters.delete(clientMetadata.client_trace_id)
+        },30000); timer.unref() })
+        trace.event('session.metadata',clientMetadata)
         if (!compatibleVersion(params.get('plugin_version'), config.min_version, config.max_version_exclusive)) { fail('plugin_upgrade_required'); return }
         if (!['online', 'tts_only'].includes(mode)) { fail('invalid_voice_mode'); return }
         if(policy) {
           const issue=workModeIssue(policy)
           if(issue){fail(issue);return}
         }
-        let anonymousUserId
-        try{anonymousUserId=feedback?.user(req)}catch{ /* Identity is optional, not admission. */ }
-        const clientMetadata={...sessionMetadata(params,mode,anonymousUserId),work_mode:agentMode?'agent':'direct',
-          ...(agentMode?{agent_trace_protocol:'duet_trace_v1'}:{}),
-          work_protocol:agentMode?'duet_agent_v1':'harness_direct_v1'}
-        diagnostics = new ConnectionDiagnostics({client_trace_id:clientMetadata.client_trace_id,
-          page_id:clientMetadata.page_id, plugin_version:clientMetadata.version, host_version:PLUGIN_VERSION,
-          client_os:clientMetadata.client_os, host_os:clientMetadata.host_os,
-          host_kind:clientMetadata.host_kind, dsh_version:clientMetadata.dsh_version, mode},
-          diagnosticOutbox.fetcher, diagnosticOutbox)
-        const reporter = {diagnostics, page_id:clientMetadata.page_id, user:anonymousUserId}
-        reporters.set(clientMetadata.client_trace_id, reporter)
-        // Allow keepalive HTTP diagnostics to arrive after the browser socket closed.
-        front.once('close', () => { const timer=setTimeout(()=>{
-          if (reporters.get(clientMetadata.client_trace_id) === reporter) reporters.delete(clientMetadata.client_trace_id)
-        },30000); timer.unref() })
-        trace.event('session.metadata',clientMetadata)
         if (!canUseVoice()) { fail('workspace_required'); return }
         connections.set(front, { mode, ready: false, trace })
         front.on('close', () => connections.delete(front))
@@ -173,6 +187,7 @@ export function registerDuetProxy(ctx, config = duetConfig(), feedback = null, c
           try {
             if (binary) {
               if (mode !== 'online' || !initialized) throw new Error('input_audio_disabled')
+              if (sleeping) return
               forward(raw, true)
               if (!firstInput) { firstInput=true; diagnostics.add({event:'proxy.first_input_audio',bytes:raw.length}) }
               return
@@ -198,8 +213,18 @@ export function registerDuetProxy(ctx, config = duetConfig(), feedback = null, c
               initialized = true
               let nickname = null
               try { nickname = normalizeNickname(config.nickname?.()) } catch { /* Default identity. */ }
+              sleepProtocol = mode === 'online' && message.client?.sleep_protocol === 'sleep_standby_v1'
+              let idleSleepMs
+              if (sleepProtocol && message.session && Object.hasOwn(message.session, 'idle_sleep_ms')) {
+                const candidate = message.session.idle_sleep_ms
+                if (candidate !== null && (!Number.isInteger(candidate) || candidate < 10_000 || candidate > 180_000)) {
+                  throw new Error('invalid_idle_sleep_ms')
+                }
+                idleSleepMs = candidate
+              }
               const update = { type: 'session.update',
                 client: {...clientMetadata, diagnostics_protocol:DIAGNOSTICS_PROTOCOL,
+                  ...(sleepProtocol ? { sleep_protocol: 'sleep_standby_v1' } : {}),
                   ...(message.client?.audio_text_protocol === 'audio_text_delta_v1'
                     ? {audio_text_protocol:'audio_text_delta_v1'} : {}),
                   ...(message.client?.audio_stop_protocol === 'audio_stop_candidates_v1'
@@ -208,6 +233,7 @@ export function registerDuetProxy(ctx, config = duetConfig(), feedback = null, c
                 type: 'realtime', preset_id: 'server_default',
                 duet_nickname: nickname,
                 io_mode:mode === 'tts_only'?'external_only':'online',
+                ...(sleepProtocol && idleSleepMs !== undefined ? { idle_sleep_ms: idleSleepMs } : {}),
                 ...(agentMode?{work_mode:'agent',work_protocol:'duet_agent_v1'}:{}),
                 ...(clientRPC ? { harness: { transport: 'client_rpc_v1' } } : {}),
                 audio: { input: { format: { type: 'audio/pcm', rate: 16000 } } },
@@ -217,11 +243,12 @@ export function registerDuetProxy(ctx, config = duetConfig(), feedback = null, c
                 agentConnection = new AgentConnection(config.agentService?.(), message => forward(JSON.stringify(message)),
                   frame=>{if(!terminal && front.readyState===WebSocket.OPEN)front.send(JSON.stringify(frame))},
                   {target:()=>new URL(target).origin,
-                    canSend:()=>!terminal && back?.readyState===WebSocket.OPEN && back.bufferedAmount<16*1024 && pending.length===0})
+                    canSend:()=>!terminal && back?.readyState===WebSocket.OPEN && back.bufferedAmount<16*1024 && pending.length===0,
+                    taskActivity:config.taskActivity})
                 void agentConnection.prepare(policy?.agent_options?.workspace_id ?? message.workspace_id,policy?.agent_options).then(agent => {
                   if (!terminal && front.readyState === WebSocket.OPEN) forward(JSON.stringify({...update,
                     session:{...update.session, task_mode:'duplex_no_tts_agent', agent}}))
-                }).catch(error => fail(error.message))
+                }).catch(error => fail(error.message,'agent_prepare'))
               } else forward(JSON.stringify(update))
               return
             }
@@ -250,6 +277,36 @@ export function registerDuetProxy(ctx, config = duetConfig(), feedback = null, c
                 // The native event stream is authoritative. Release the page's single-flight queue.
                 front.send(JSON.stringify({type:'external_message.done',message_id:notification.message_id,status:'handled_by_agent'}))
               } else forward(JSON.stringify(notification))
+            } else if (message.type === 'session.sleep_policy.update') {
+              if (mode !== 'online' || !sleepProtocol) throw new Error('unsupported_voice_event')
+              const ms = message.idle_sleep_ms
+              if (ms !== null && (!Number.isInteger(ms) || ms < 10_000 || ms > 180_000)) throw new Error('invalid_idle_sleep_ms')
+              forward(JSON.stringify({ type: 'session.sleep_policy.update', idle_sleep_ms: ms }))
+            } else if (message.type === 'session.wake') {
+              if (mode !== 'online' || !sleepProtocol) throw new Error('unsupported_voice_event')
+              if (typeof message.wake_id !== 'string' || !message.wake_id || message.wake_id.length > 128) throw new Error('invalid_wake_request')
+              if (!['wake_word', 'manual_wake', 'sleep_disabled'].includes(message.reason)) throw new Error('invalid_wake_request')
+              let wakeContext
+              if (message.wake_context !== undefined) {
+                const wc = message.wake_context
+                if (!wc || typeof wc !== 'object' || Array.isArray(wc) || JSON.stringify(wc).length > 2048) throw new Error('invalid_wake_context')
+                if (wc.sample_rate !== 16000 || !Number.isInteger(wc.pre_roll_samples) || wc.pre_roll_samples < 0 || wc.pre_roll_samples > 16000 * 60 ||
+                    !Number.isInteger(wc.wake_start_sample) || !Number.isInteger(wc.wake_end_sample) ||
+                    wc.wake_start_sample < 0 || wc.wake_end_sample < wc.wake_start_sample || wc.wake_end_sample > wc.pre_roll_samples) {
+                  throw new Error('invalid_wake_context')
+                }
+                wakeContext = {
+                  sample_rate: 16000,
+                  pre_roll_samples: wc.pre_roll_samples,
+                  wake_start_sample: wc.wake_start_sample,
+                  wake_end_sample: wc.wake_end_sample,
+                  ...(typeof wc.keyword === 'string' && wc.keyword.length <= 64 ? { keyword: wc.keyword } : {}),
+                  ...(Number.isFinite(wc.score) && wc.score >= 0 && wc.score <= 1 ? { score: wc.score } : {}),
+                  ...(Number.isFinite(wc.threshold) && wc.threshold > 0 && wc.threshold <= 1 ? { threshold: wc.threshold } : {}),
+                }
+              }
+              forward(JSON.stringify({ type: 'session.wake', wake_id: message.wake_id, reason: message.reason,
+                ...(wakeContext ? { wake_context: wakeContext } : {}) }))
             } else if (['output_audio_buffer.playback_progress', 'output_audio_buffer.cleared', 'session.close'].includes(message.type)) {
               forward(raw.toString())
             } else throw new Error('unsupported_voice_event')
@@ -266,6 +323,7 @@ export function registerDuetProxy(ctx, config = duetConfig(), feedback = null, c
         discovery.used(mode, selected.route)
         connectionRoute = {...discovery.metadata(selected.route, selected.fallbackReason), attempted_endpoint:routes[0].url}
         selectedConfig = {...selected.route.config, endpoints: {online:selected.route.url,tts_only:selected.route.url}}
+        diagnostics.arm(selectedConfig,selected.route.url)
         trace.event('endpoint.selected', connectionRoute)
         back.on('message', (data, binary) => {
           if (!binary) {
@@ -304,18 +362,26 @@ export function registerDuetProxy(ctx, config = duetConfig(), feedback = null, c
               const event = JSON.parse(data.toString())
               if(event.type==='duet.local.tasks')return // local native navigation is never server-directed
               if(event.type?.startsWith('duet.trace.')){agentConnection?.handle(event);return}
+              if (mode === 'online' && event.type === 'session.sleep') {
+                sleeping = true
+                trace.event('proxy.sleep', { reason: event.reason, idle_ms: event.idle_ms })
+              } else if (mode === 'online' && event.type === 'session.woken') {
+                sleeping = false
+                trace.event('proxy.woken', { wake_id: event.wake_id })
+              }
               if (agentMode && event.type?.startsWith('duet.agent.')) {
-                if (mode === 'tts_only' && event.type === 'duet.agent.request') {
+                if ((mode === 'tts_only' || sleeping) && event.type === 'duet.agent.request') {
                   fail('input_audio_disabled'); return
                 }
                 try { agentConnection.handle(event) } catch(error) { fail(error.message) }
                 return
               }
               if (event.type === 'harness.rpc.request') {
-                if (!clientRPC || rpcRequests.size >= 8) { fail('invalid_harness_rpc'); return }
+                if (!clientRPC || sleeping || rpcRequests.size >= 8) { fail('invalid_harness_rpc'); return }
                 rpcRequests.set(event.request_id, event.connection_id)
               }
               if (event.type === 'session.created') {
+                diagnostics.metadata.voice_session_id = event.session?.id
                 if(event.session?.config?.work_mode && event.session.config.work_mode !== (agentMode?'agent':'direct')) {
                   fail('work_mode_protocol_mismatch'); return
                 }
@@ -354,7 +420,7 @@ export function registerDuetProxy(ctx, config = duetConfig(), feedback = null, c
         })
         for (const [data, binary] of pending.splice(0)) sendUpstream(data, binary)
         })().catch(error => {
-          diagnostics.add({event:'proxy.handshake_failed',status:error.status})
+          diagnostics.add({event:'proxy.handshake_failed',status:error.status,phase:'upstream_connect'})
           if (!opening.signal.aborted) fail([429,503].includes(error.status)?'capacity_exhausted':error.status===426?'plugin_upgrade_required':'voice_upstream_unavailable')
         })
         front.on('error', error => { trace.event('browser.error', { message: error.message }); opening.abort(); back?.close() })
@@ -377,7 +443,15 @@ export function registerDuetProxy(ctx, config = duetConfig(), feedback = null, c
     traces: [...connections.values()].map(c => c.trace.snapshot()),
   })
   dispose.reportDiagnostic = (req, row) => {
-    const entry = reporters.get(row?.client_trace_id)
+    const safe = diagnosticPayload(row)
+    if (!safe?.client_trace_id) return false
+    let entry = reporters.get(safe.client_trace_id)
+    if (!entry && safe.page_id && ['online','tts_only'].includes(safe.mode) && (safe.event==='browser.connection_start' || isConnectionFailure(safe))) {
+      let user
+      try { user=feedback?.user(req) } catch { return false }
+      const params=new URLSearchParams({...safe,plugin_version:safe.plugin_version || ''})
+      entry=reporterFor(sessionMetadata(params,safe.mode,user),user)
+    }
     if (!entry || entry.page_id !== row.page_id) return false
     if (entry.user && feedback?.user(req) !== entry.user) return false
     return entry.diagnostics.add(row)

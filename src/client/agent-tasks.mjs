@@ -24,6 +24,9 @@ const bubbleCSS=`
 [data-duet-agent-tasks] [data-task-list]{background:transparent!important;border:0;box-shadow:none;padding:0;backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
 [data-duet-agent-tasks] [data-task-list] button{${taskBubbleCardStyle};margin-bottom:8px}
 [data-duet-agent-tasks] [data-task-list] button span{font-size:13px;font-weight:550;line-height:1.5;overflow-wrap:anywhere}
+[data-duet-agent-tasks] [data-task-copy]{min-width:0;flex:1}
+[data-duet-agent-tasks] [data-task-name]{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+[data-duet-agent-tasks] [data-task-progress]{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;color:#617287}
 [data-duet-agent-tasks][data-sidebar-tasks] summary{display:none}
 [data-duet-agent-tasks][data-sidebar-tasks] [data-task-list]{position:relative;overflow:visible;max-height:none}
 [data-duet-agent-tasks][data-sidebar-tasks] [data-task-list] button{position:absolute;left:0;top:var(--task-y);width:100%;height:72px;min-height:0;margin:0;padding:9px 10px;gap:7px;align-items:flex-start;border-radius:13px;background:#f4f8fc!important;backdrop-filter:none;box-shadow:0 3px 10px #243c5620;text-align:left;transition:box-shadow .18s}
@@ -57,11 +60,33 @@ const bubbleCSS=`
 /** A local, connection-owned projection; never turn the model's short handles into UI routes. */
 export function agentTaskPanel(ctx,anchor,notice,presentation=()=>null){
   let box,summary,title,statusLine,count,list,attempt,currentFrame,limit=50,lifecycle,resize,mutations,raf=0,tracked,timer,releaseTaskLayout
-  let countdowns=[]
+  let countdowns=[],moreButton=null
+  const buttonsById=new Map()
   let detail,detailSource,detailTimer,suppressedDetail
   function closeDetail(){
     clearTimeout(detailTimer);detail?.remove();detail=null
     detailSource?.removeAttribute('data-expanded');detailSource?.removeAttribute('aria-expanded');detailSource=null
+  }
+  function syncDetail(){
+    if(!detail||!detailSource)return
+    if(!box?.hasAttribute('data-sidebar-tasks')||box.hidden||!detailSource.isConnected){closeDetail();return}
+    const copy=detail.querySelector('button')
+    if(!copy)return
+    const srcName=detailSource.querySelector('[data-task-name]')?.textContent||''
+    const srcProgress=detailSource.querySelector('[data-task-progress]')?.textContent||''
+    const dstName=copy.querySelector('[data-task-name]')
+    const dstProgress=copy.querySelector('[data-task-progress]')
+    if(dstName&&dstName.textContent!==srcName)dstName.textContent=srcName
+    if(dstProgress&&dstProgress.textContent!==srcProgress)dstProgress.textContent=srcProgress
+    if(detailSource.dataset.taskState)copy.dataset.taskState=detailSource.dataset.taskState
+    const srcLabel=detailSource.getAttribute('aria-label')
+    if(srcLabel)copy.setAttribute('aria-label',srcLabel)
+    const srcCount=detailSource.querySelector('[data-task-countdown-label]')
+    let dstCount=copy.querySelector('[data-task-countdown-label]')
+    if(srcCount){
+      if(!dstCount){dstCount=srcCount.cloneNode(true);copy.append(dstCount)}
+      else if(dstCount.textContent!==srcCount.textContent)dstCount.textContent=srcCount.textContent
+    }else if(dstCount){dstCount.remove()}
   }
   const laterClose=()=>{clearTimeout(detailTimer);detailTimer=setTimeout(closeDetail,140)}
   function showDetail(button){
@@ -86,7 +111,7 @@ export function agentTaskPanel(ctx,anchor,notice,presentation=()=>null){
   function reset(){
     closeDetail();suppressedDetail=null
     releaseTaskLayout?.(false);releaseTaskLayout=null
-    clearInterval(timer);timer=null;countdowns=[]
+    clearInterval(timer);timer=null;countdowns=[];buttonsById.clear();moreButton=null
     attempt?.abort();lifecycle?.abort();resize?.disconnect();mutations?.disconnect();cancelAnimationFrame(raf)
     box?.remove();box=null;currentFrame=null;tracked=null;raf=0;limit=50
   }
@@ -160,13 +185,15 @@ export function agentTaskPanel(ctx,anchor,notice,presentation=()=>null){
   }
   function schedule(){if(!raf)raf=requestAnimationFrame(()=>{raf=0;place()})}
   function tick(){
+    let changed=false
     for(const {row,button,label} of countdowns){
       const seconds=taskCompletionSeconds(row)
       if(seconds===0){update({...currentFrame,focus:null},false);return}
       if(button.dataset.taskCountdown!==String(seconds)){
-        button.dataset.taskCountdown=String(seconds);label.textContent=`${seconds}s 后消失`
+        button.dataset.taskCountdown=String(seconds);label.textContent=`${seconds}s 后消失`;changed=true
       }
     }
+    if(changed)syncDetail()
   }
   function observe(){
     if(!currentFrame || document.hidden || !document.hasFocus())return
@@ -227,7 +254,6 @@ export function agentTaskPanel(ctx,anchor,notice,presentation=()=>null){
       },{signal,passive:true})
       document.addEventListener('pointerdown',e=>{if(!box.contains(e.target)&&!detail?.contains(e.target))closeDetail()},{signal,capture:true})
     }
-    closeDetail()
     currentFrame=frame
     const candidates=frame.rows.filter(r=>r && /^worker-[a-f0-9]{32}$/.test(r.session_id))
     const id=focusedSession(ctx)
@@ -251,37 +277,71 @@ export function agentTaskPanel(ctx,anchor,notice,presentation=()=>null){
     box.toggleAttribute('data-inline',inline);summary.hidden=inline
     if(inline)box.open=true;else if(wasInline)box.open=false
     if(box.hidden)box.open=false
-    list.replaceChildren()
     countdowns=[]
-    if(!rows.length)list.textContent='还没有任务'
-    for(const r of rows.slice(0,limit)){
-      const button=document.createElement('button');button.type='button'
-      const label=document.createElement('span');label.dataset.taskCopy=''
-      const name=document.createElement('span');name.dataset.taskName='';name.textContent=r.name||'未命名任务'
-      const progress=document.createElement('small');progress.dataset.taskProgress=''
-      progress.textContent=typeof r.progress==='string'&&r.progress.trim()?r.progress:(states[r.state]||'状态待确认')+' · 暂无进度更新'
-      progress.style.cssText='font-size:11px;font-weight:400;overflow-wrap:anywhere'
-      button.dataset.taskState=taskCardState(r)
-      button.title=name.textContent+' · '+(states[r.state]||'状态待确认')+' · '+progress.textContent
-      button.setAttribute('aria-label',button.title)
-      label.append(name,document.createTextNode('\n'),progress)
-      button.append(label)
-      const expand=()=>showDetail(button)
-      button.onpointerenter=expand;button.onfocus=expand
-      button.onpointerleave=laterClose
-      button.onblur=laterClose
-      const seconds=taskCompletionSeconds(r)
-      if(seconds!==null){
-        const countdown=document.createElement('small');countdown.dataset.taskCountdownLabel=''
-        countdown.style.cssText='margin-left:auto;flex-shrink:0;color:#737b85;font:400 10px/1.4 system-ui;white-space:nowrap'
-        countdown.textContent=`${seconds}s 后消失`;button.dataset.taskCountdown=String(seconds)
-        button.append(countdown);countdowns.push({row:r,button,label:countdown})
+    if(!rows.length){
+      buttonsById.clear();moreButton=null;list.textContent='还没有任务';closeDetail()
+    }else{
+      const visible=rows.slice(0,limit),seen=new Set(),desired=[]
+      for(const r of visible){
+        seen.add(r.session_id)
+        let entry=buttonsById.get(r.session_id)
+        if(!entry){
+          const button=document.createElement('button');button.type='button';button.dataset.duetLiveText=''
+          const label=document.createElement('span');label.dataset.taskCopy=''
+          const name=document.createElement('span');name.dataset.taskName=''
+          const progress=document.createElement('small');progress.dataset.taskProgress=''
+          progress.style.cssText='font-size:11px;font-weight:400;overflow-wrap:anywhere'
+          label.append(name,document.createTextNode('\n'),progress)
+          button.append(label)
+          const expand=()=>showDetail(button)
+          button.onpointerenter=expand;button.onfocus=expand
+          button.onpointerleave=laterClose;button.onblur=laterClose
+          const sid=r.session_id
+          button.onclick=()=>void open(sid,false)
+          entry={button,name,progress,countdown:null}
+          buttonsById.set(r.session_id,entry)
+        }
+        const {button,name,progress}=entry
+        const nextName=r.name||'未命名任务'
+        const stateLabel=states[r.state]||'状态待确认'
+        const nextProgress=typeof r.progress==='string'&&r.progress.trim()?r.progress:stateLabel+' · 暂无进度更新'
+        const nextState=taskCardState(r)
+        const nextTitle=nextName+' · '+stateLabel+' · '+nextProgress
+        const nextAria=nextName+' · '+stateLabel
+        if(name.textContent!==nextName)name.textContent=nextName
+        if(progress.textContent!==nextProgress)progress.textContent=nextProgress
+        if(button.dataset.taskState!==nextState)button.dataset.taskState=nextState
+        if(button.title!==nextTitle)button.title=nextTitle
+        if(button.getAttribute('aria-label')!==nextAria)button.setAttribute('aria-label',nextAria)
+        const seconds=taskCompletionSeconds(r)
+        if(seconds!==null){
+          if(!entry.countdown){
+            const countdown=document.createElement('small');countdown.dataset.taskCountdownLabel=''
+            countdown.style.cssText='margin-left:auto;flex-shrink:0;color:#737b85;font:400 10px/1.4 system-ui;white-space:nowrap'
+            button.append(countdown);entry.countdown=countdown
+          }
+          const nextCount=`${seconds}s 后消失`
+          if(entry.countdown.textContent!==nextCount)entry.countdown.textContent=nextCount
+          if(button.dataset.taskCountdown!==String(seconds))button.dataset.taskCountdown=String(seconds)
+          countdowns.push({row:r,button,label:entry.countdown})
+        }else if(entry.countdown){
+          entry.countdown.remove();entry.countdown=null;button.removeAttribute('data-task-countdown')
+        }
+        desired.push(button)
       }
-      button.onclick=()=>void open(r.session_id,false);list.append(button)
-    }
-    if(rows.length>limit){
-      const more=document.createElement('button');more.type='button';more.textContent='查看更多任务（剩余 '+(rows.length-limit)+'）'
-      more.onclick=()=>{limit+=50;update({...currentFrame,focus:null},false)};list.append(more)
+      for(const key of [...buttonsById.keys()])if(!seen.has(key))buttonsById.delete(key)
+      if(rows.length>limit){
+        if(!moreButton){
+          moreButton=document.createElement('button');moreButton.type='button'
+          moreButton.onclick=()=>{limit+=50;update({...currentFrame,focus:null},false)}
+        }
+        const nextMore='查看更多任务（剩余 '+(rows.length-limit)+'）'
+        if(moreButton.textContent!==nextMore)moreButton.textContent=nextMore
+        desired.push(moreButton)
+      }else moreButton=null
+      const desiredSet=new Set(desired)
+      for(const node of [...list.childNodes])if(!desiredSet.has(node))node.remove()
+      desired.forEach((node,i)=>{if(list.children[i]!==node)list.insertBefore(node,list.children[i]||null)})
     }
     if(follow&&rows.some(r=>r.session_id===frame.focus))void open(frame.focus,true)
     // Expire every completed row, including those behind the collapsed summary.
@@ -290,6 +350,7 @@ export function agentTaskPanel(ctx,anchor,notice,presentation=()=>null){
       else tick()
     },1000):null
     place()
+    syncDetail()
   }
   return {update,reset,observe}
 }

@@ -32,8 +32,8 @@ try{
  })
  await page.addInitScript(({url,token})=>{
   window.__DUET_AVATAR__={url,token};window.calls=[]
-  window.nativeListeners={}
-  window.__TAURI__={event:{listen:async(name,fn)=>{nativeListeners[name]=fn;return()=>{delete nativeListeners[name];calls.push({name:'unlisten'})}}},core:{invoke:async(name,args)=>{calls.push({name,args});if(name==='show_avatar'){await new Promise(resolve=>{window.allowShow=resolve});return{visible:true,fullscreen_suppressed:false}}if(name==='set_avatar_size')return resizeFixture(args);if(name==='avatar_geometry')return{total_resolution:{width:6400,height:2160},desktop_origin:{x:-2560,y:0},window_origin:{x:-1500,y:100},scale:2}}}}
+  window.nativeListeners={};window.mockDisplayScale=2
+  window.__TAURI__={event:{listen:async(name,fn)=>{nativeListeners[name]=fn;return()=>{delete nativeListeners[name];calls.push({name:'unlisten'})}}},core:{invoke:async(name,args)=>{calls.push({name,args});if(name==='show_avatar'){await new Promise(resolve=>{window.allowShow=resolve});return{visible:true,fullscreen_suppressed:false}}if(name==='set_avatar_size')return resizeFixture(args);if(name==='avatar_geometry')return{total_resolution:{width:6400,height:2160},desktop_origin:{x:-2560,y:0},window_origin:{x:-1500,y:100},scale:window.mockDisplayScale}}}}
   window.AudioContext=class{constructor(){throw Error('companion must not play audio')}}
  },{url:`ws://127.0.0.1:${server.address().port}`,token})
  await page.goto(`http://127.0.0.1:${server.address().port}/`)
@@ -50,6 +50,7 @@ try{
  assert.deepEqual(geometry.desktop_origin,{x:-2560,y:0})
  const character=await page.locator('#avatar').boundingBox()
  assert.deepEqual(geometry.avatar_position,{x:-1500+character.x*2,y:100+character.y*2,width:character.width*2,height:character.height*2})
+ assert.equal(await page.locator('#shell').evaluate(el=>getComputedStyle(el).transform),'none','fit=1 must not create a stale transform layer')
  console.log('Desktop: GLB and initial native layout ready')
  // The draggable avatar remains keyboard-addressable without a rectangular focus ring.
  await page.locator('#avatar').focus()
@@ -63,7 +64,63 @@ try{
  send(frame);await page.waitForFunction(()=>document.querySelector('#text').textContent==='好的，我来帮你。')
  assert.equal(await page.locator('[data-mode=online]').getAttribute('aria-busy'),'true')
  frame={...frame,ready:true};send(frame);await page.waitForFunction(()=>document.querySelector('[data-mode=online]').getAttribute('aria-busy')==='false')
+ assert.equal(await page.locator('[data-duet-avatar-waking]').evaluate(el=>getComputedStyle(el).display),'none','waking spinner must be display:none while awake')
+ assert.equal(await page.locator('[data-duet-avatar-sleep]').evaluate(el=>getComputedStyle(el).display),'none','sleep badge must be display:none while awake')
+ frame={...frame,sleeping:true};send(frame)
+ // Broadcasting while sleeping lowers the sleep pose (data-duet-sleep-broadcast) while keeping zzz visible
+ await page.waitForFunction(()=>document.querySelector('#avatar')?.hasAttribute('data-duet-sleep-broadcast'))
+ assert.equal(await page.locator('[data-duet-avatar-sleep]').evaluate(el=>el.hidden),false,'broadcasting while sleeping keeps zzz visible')
+ assert.equal(await page.locator('[data-duet-avatar-sleep]').evaluate(el=>getComputedStyle(el).display)!=='none',true)
+ frame={...frame,rms:0,text:'',sleeping:true};send(frame)
+ await page.waitForFunction(()=>document.querySelector('[data-duet-avatar-sleep]')?.hidden===false)
+ assert.equal(await page.locator('[data-duet-avatar-sleep]').evaluate(el=>getComputedStyle(el).display)!=='none',true)
+ assert.equal(await page.locator('[data-duet-avatar-waking]').evaluate(el=>getComputedStyle(el).display),'none','waking spinner must remain hidden while sleeping')
+ assert.equal(await page.locator('[data-duet-avatar-sleep]').textContent(),'zzz')
+ assert.equal(await page.locator('[data-duet-mode-sleep]').evaluate(el=>el.hidden),false)
+ assert.equal(await page.locator('#tools').evaluate(el=>getComputedStyle(el).opacity),'0','sleep badge does not reveal the toolbar')
+ assert.equal(await page.locator('[data-mode=online]').getAttribute('aria-label'),'交互模式休眠中，点击关闭')
+ // Clicking the interaction mode button while sleeping must toggle it off, not wake
+ const beforeSleepClick=messages.length
+ await page.locator('[data-mode=online]').evaluate(el=>el.click())
+ await page.waitForTimeout(50)
+ assert.ok(messages.slice(beforeSleepClick).some(m=>m.type==='mode'&&m.mode==='online'),'sleeping mic button must disconnect')
+ assert.ok(!messages.slice(beforeSleepClick).some(m=>m.type==='wake'),'sleeping mic button must not wake')
+ // Clicking the avatar body itself while sleeping still requests manual wake
+ const beforeAvatarTap=messages.length
+ const avatarTapBox=await page.locator('#avatar').boundingBox()
+ await page.mouse.click(avatarTapBox.x+avatarTapBox.width/2,avatarTapBox.y+avatarTapBox.height/2)
+ await page.waitForTimeout(50)
+ assert.ok(messages.slice(beforeAvatarTap).some(m=>m.type==='wake'),'tapping avatar body while sleeping still wakes')
+ await mkdir(new URL('../../artifacts/avatar/',import.meta.url),{recursive:true})
+ await page.screenshot({path:fileURLToPath(new URL('../../artifacts/avatar/sleeping-desktop.png',import.meta.url))})
+ frame={...frame,sleeping:true,waking:true};send(frame)
+ await page.waitForFunction(()=>document.querySelector('[data-duet-avatar-waking]')?.hidden===false)
+ assert.equal(await page.locator('[data-duet-avatar-waking]').evaluate(el=>getComputedStyle(el).display),'flex','waking spinner must display:flex while waking')
+ assert.equal(await page.locator('[data-duet-avatar-sleep]').evaluate(el=>el.hidden),true,'waking icon replaces zzz')
+ assert.equal(await page.locator('[data-duet-avatar-sleep]').evaluate(el=>getComputedStyle(el).display),'none')
+ assert.equal(await page.locator('[data-duet-mode-sleep]').evaluate(el=>el.hidden),true)
+ assert.equal(await page.locator('[data-mode=online]').getAttribute('aria-busy'),'true')
+ frame={...frame,rms:.2,text:'好的，我来帮你。',sleeping:false,waking:false};send(frame)
+ await page.waitForFunction(()=>document.querySelector('[data-duet-avatar-sleep]')?.hidden===true&&document.querySelector('[data-duet-avatar-waking]')?.hidden===true)
+ assert.equal(await page.locator('[data-duet-avatar-waking]').evaluate(el=>getComputedStyle(el).display),'none','waking spinner must return to display:none after waking')
  await page.waitForFunction(()=>calls.some(c=>c.name==='avatar_hit_mask'&&c.args.regions.length===1&&c.args.mask.some(x=>x)))
+ // Right-click context menu must update HitMask to full-window even when refreshMask was settled
+ await page.locator('#avatar').dispatchEvent('contextmenu',{bubbles:true,cancelable:true,clientX:120,clientY:460})
+ await page.waitForFunction(()=>Boolean(document.querySelector('[data-duet-context-menu]')))
+ await page.waitForFunction(()=>{
+  const last=calls.filter(c=>c.name==='avatar_hit_mask').at(-1)?.args
+  return last&&last.regions.length===1&&last.regions[0][0]===0&&last.regions[0][1]===0&&last.regions[0][2]===innerWidth&&last.regions[0][3]===innerHeight
+ })
+ await page.keyboard.press('Escape')
+ await page.waitForFunction(()=>!document.querySelector('[data-duet-context-menu]'))
+ await page.waitForFunction(()=>{
+  const last=calls.filter(c=>c.name==='avatar_hit_mask').at(-1)?.args
+  return last&&!(last.regions.length===1&&last.regions[0][0]===0&&last.regions[0][1]===0&&last.regions[0][2]===innerWidth&&last.regions[0][3]===innerHeight)
+ })
+ await page.mouse.move(1,1)
+ await page.evaluate(()=>nativeListeners['avatar-pointer']({payload:{x:1,y:1,overAvatar:false}}))
+ await page.waitForFunction(()=>document.querySelector('#tools').dataset.interactive==='false')
+ await page.waitForFunction(()=>getComputedStyle(document.querySelector('#tools')).opacity==='0')
  assert.equal(await page.locator('#tools').evaluate(el=>getComputedStyle(el).opacity),'0')
  assert.equal(await page.locator('#tools').evaluate(el=>getComputedStyle(el).pointerEvents),'none')
  const showToolbar=async()=>{
@@ -142,7 +199,7 @@ try{
   await page.locator('#close').evaluate(el=>el.blur());await page.mouse.move(1,1)
   await page.evaluate(()=>nativeListeners['avatar-pointer']({payload:{x:1,y:1,overAvatar:false}}))
   await page.waitForFunction(()=>document.querySelector('#tools').dataset.interactive==='false')
-  assert.equal(await page.locator('#tools').evaluate(el=>getComputedStyle(el).opacity),'0')
+  await page.waitForFunction(()=>getComputedStyle(document.querySelector('#tools')).opacity==='0')
   await page.waitForFunction(()=>calls.filter(c=>c.name==='avatar_hit_mask').at(-1)?.args.regions.length===1)
   await page.screenshot({path:fileURLToPath(new URL(`../../artifacts/avatar/desktop-r4-${size}.png`,import.meta.url))})
   if(size==='small'){
@@ -150,6 +207,11 @@ try{
     await page.screenshot({path:fileURLToPath(new URL('../../artifacts/avatar/desktop-r4-small-hover.png',import.meta.url))})
   }
  }
+ // Display scale change must automatically refit the native window without reloading the GLB.
+ const beforeScaleResize=await page.evaluate(()=>calls.filter(c=>c.name==='set_avatar_size').length)
+ await page.evaluate(()=>{window.mockDisplayScale=1.5})
+ await page.waitForFunction(n=>calls.filter(c=>c.name==='set_avatar_size').length>n,beforeScaleResize,{timeout:5000})
+ assert.ok(await canvas.evaluate(node=>node===document.querySelector('#avatar canvas')),'scale refit must not reload the GLB')
  // Queued resize replies must not revert the last preference.
  send({...frame,size:'small'});send({...frame,size:'medium'});frame={...frame,size:'large'};send(frame)
  await page.waitForFunction(()=>document.querySelector('#stage').dataset.size==='large')
