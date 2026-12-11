@@ -109,3 +109,43 @@ test('missing downloaded model rejects prepare with wake_model_not_downloaded', 
   await assert.rejects(engine.prepare(), /wake_model_not_downloaded/)
   engine.dispose()
 })
+
+test('wake engine distinguishes wake_audio_backlog, wake_worker_error, and propagates worker errorName', async () => {
+  const worker1 = new FakeWorker(), errs1 = []
+  const e1 = new LocalWakeEngine({
+    createWorker: () => worker1,
+    modelFiles: fakeFiles,
+    onError: err => errs1.push({ message: err.message, name: err.name }),
+  })
+  await e1.start({ keyword: 'duet', threshold: 0.25 })
+  // Exceed 2s (32000 samples) backlog without worker replying
+  e1.feed(new Float32Array(20000))
+  assert.equal(e1.feed(new Float32Array(20000)), false)
+  assert.deepEqual(errs1, [{ message: 'wake_audio_backlog', name: 'Error' }])
+  e1.dispose()
+
+  const worker2 = new FakeWorker(), errs2 = []
+  const e2 = new LocalWakeEngine({
+    createWorker: () => worker2,
+    modelFiles: fakeFiles,
+    onError: err => errs2.push({ message: err.message, name: err.name }),
+  })
+  await e2.start({ keyword: 'duet', threshold: 0.25 })
+  worker2.onerror()
+  assert.deepEqual(errs2, [{ message: 'wake_worker_error', name: 'Error' }])
+  e2.dispose()
+
+  const worker3 = new FakeWorker(), errs3 = []
+  const e3 = new LocalWakeEngine({
+    createWorker: () => worker3,
+    modelFiles: fakeFiles,
+    onError: err => errs3.push({ message: err.message, name: err.name }),
+  })
+  await e3.start({ keyword: 'duet', threshold: 0.25 })
+  e3.feed(new Float32Array(1600))
+  const msg = worker3.messages.at(-1).message
+  worker3.reply(msg.id, { error: 'wake_stream_initialization_failed', errorName: 'RangeError' })
+  await flush()
+  assert.deepEqual(errs3, [{ message: 'wake_stream_initialization_failed', name: 'RangeError' }])
+  e3.dispose()
+})

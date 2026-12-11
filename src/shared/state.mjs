@@ -1,5 +1,5 @@
 /** Desired voice mode and cloud-authoritative single-connection sleep standby. */
-export const PLUGIN_VERSION = '0.4.0'
+export const PLUGIN_VERSION = '0.4.1'
 export const IDLE_RELEASE_MS = 60_000
 export const INTERACTION_IDLE_MS = 180_000
 export const WAKE_REQUEST_TIMEOUT_MS = 15_000
@@ -276,7 +276,7 @@ export class DuetState {
     const upgrade = code === 'plugin_upgrade_required'
     const backendUpgrade = ['harness_result_backend_upgrade_required', 'harness_rpc_backend_upgrade_required'].includes(code)
     this.notice(code === 'voice_settings_changed' ? '连接配置已更新，请重新打开语音' : upgrade ? '请升级 duet 插件后再连接' : backendUpgrade ? '语音服务器需要更新协议，请稍后再试' : busy ? '服务器忙，请稍后再试' : code === 'voice_tab_in_use' ? '另一个 Harness 页面正在使用语音' : '语音连接不可用，请稍后重试')
-    void this.setMode('off', {reason:'error',code})
+    void this.setMode('off', {reason: code === 'voice_settings_changed' ? 'settings_changed' : 'error', code})
   }
 
   update({ hidden, running, state, results = [] }) {

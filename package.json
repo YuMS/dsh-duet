@@ -1,6 +1,6 @@
 {
   "name": "dsh-duet",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "duet（二重奏）：你的 DSH 桌面 3D 语音伙伴——边听边说、随时插话，开口就能安排任务、盯进度，还能安静休眠、一声唤醒。",
   "keywords": [
     "dsh-plugin",

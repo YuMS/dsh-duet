@@ -199,3 +199,16 @@ test('normal voice diagnostics keep the signed ticket instead of creating an att
   await d.flush();clearTimeout(d.timer)
   assert.equal(body.ticket,'signed');assert.equal(body.attempt,undefined)
 })
+
+test('wake failure subcodes survive diagnosticPayload on both browser.wake_failed and browser.connection_close', () => {
+  const failed = diagnosticPayload({
+    event: 'browser.wake_failed', event_id: 'wf1', code: 'wake_audio_backlog', name: 'Error', keyword: 'private',
+  })
+  assert.deepEqual(failed, { event: 'browser.wake_failed', event_id: 'wf1', code: 'wake_audio_backlog', name: 'Error' })
+  const closed = diagnosticPayload({
+    event: 'browser.connection_close', event_id: 'wc1', reason: 'error', code: 'wake_worker_error', mode_to: 'off',
+  })
+  assert.deepEqual(closed, {
+    event: 'browser.connection_close', event_id: 'wc1', reason: 'error', code: 'wake_worker_error', mode_to: 'off',
+  })
+})

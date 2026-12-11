@@ -738,14 +738,28 @@ export function apply(ctx, options = {}) {
           if(!service?.validateConfiguration)throw Error('duet_agent_unavailable')
           await service.validateConfiguration(options)
         }
+        const beforePublic = settings.public()
+        const beforeEffective = settings.effective()
         const result = await settings.save(input)
         Object.assign(voice, settings.effective())
-        discovery.invalidate()
-        feedback.sessions.clear() // Never send an old rating to a newly selected backend.
-        audit.secrets.push(voice.authorization)
-        notices.invalidate()
-        serviceInfo.invalidate()
-        duetProxy?.closeConnections?.('voice_settings_changed')
+        const connectionKey = (pub, eff) => JSON.stringify({
+          online: eff.endpoints.online,
+          tts_only: eff.endpoints.tts_only,
+          work_mode: pub.work_mode,
+          agent_permission_version: pub.agent_permission_version,
+          workspace_id: pub.agent_options?.workspace_id ?? null,
+          executor_model: pub.agent_options?.executor_model ?? null,
+          manager_model: pub.agent_options?.manager_model ?? null,
+        })
+        const connectionChanged = connectionKey(beforePublic, beforeEffective) !== connectionKey(result, voice)
+        if (connectionChanged) {
+          discovery.invalidate()
+          feedback.sessions.clear() // Never send an old rating to a newly selected backend.
+          audit.secrets.push(voice.authorization)
+          notices.invalidate()
+          serviceInfo.invalidate()
+          duetProxy?.closeConnections?.('voice_settings_changed')
+        }
         sendJson(res, 200, effectiveWorkPolicy(result,await workPolicy.get()))
       } catch (error) { sendError(res, 400, error.message) }
       return

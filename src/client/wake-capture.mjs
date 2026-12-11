@@ -12,6 +12,7 @@ export class WakeCapture {
     this.queue = []; this.queueBytes = 0; this.sink = null
     this.revision = 0; this.armed = false; this.echoUntil = 0
     this.fedSamples = 0
+    this.sleepStartedAt = null
     this.arming = null; this.disposed = false; this.flushing = false
     this.flushTimer = null
     engine.onWake = hit => this.detected(hit)
@@ -53,6 +54,7 @@ export class WakeCapture {
     this.revision++; this.armed = false; this.engine.stop()
     this.arming = null
     this.phase = 'active'; this.sink = sink; this.ring = []; this.ringBytes = 0; this.fedSamples = 0
+    this.sleepStartedAt = null
     const revision = this.revision
     if (!this.queue.length) { this.flushing = false; return }
     this.flushing = true
@@ -114,6 +116,7 @@ export class WakeCapture {
     this.phase = 'sleeping'; this.sink = null; this.armed = false
     this.flushing = false
     this.queue = []; this.queueBytes = 0; this.ring = []; this.ringBytes = 0; this.fedSamples = 0
+    this.sleepStartedAt = this.now()
     this.echoUntil = this.now() + 500
     return this.arm()
   }
@@ -216,8 +219,23 @@ export class WakeCapture {
     try { this.engine.process(samples) } catch (error) { this.failed(error) }
   }
 
+  diagnosticSnapshot() {
+    const engineSnap = this.engine?.diagnosticSnapshot?.() || {}
+    const phase = ['sleeping', 'connecting', 'active'].includes(this.phase) ? `wake_${this.phase}` : undefined
+    const sleepMs = Number.isFinite(this.sleepStartedAt) ? Math.max(0, Math.round(this.now() - this.sleepStartedAt)) : undefined
+    return {
+      ...engineSnap,
+      ...(phase ? { phase } : {}),
+      ...(sleepMs !== undefined ? { sleep_ms: sleepMs } : {}),
+      buffered_bytes: this.ringBytes + this.queueBytes,
+    }
+  }
+
   failed(error) {
     if (this.disposed || this.phase === 'off') return
+    if (error && typeof error === 'object') {
+      error.wakeDetails = { ...this.diagnosticSnapshot(), ...(error.wakeDetails || {}) }
+    }
     this.stop()
     this.onError(error)
   }
@@ -225,7 +243,7 @@ export class WakeCapture {
   stop() {
     this.clearFlushTimer()
     this.revision++; this.phase = 'off'; this.armed = false; this.sink = null
-    this.arming = null; this.flushing = false
+    this.arming = null; this.flushing = false; this.sleepStartedAt = null
     this.ring = []; this.ringBytes = 0; this.queue = []; this.queueBytes = 0; this.fedSamples = 0
     this.engine.stop()
   }

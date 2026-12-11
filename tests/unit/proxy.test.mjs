@@ -601,3 +601,24 @@ test('single-connection sleep_standby_v1 gates binary audio during sleep while p
   assert.equal(binaryCount, 2, 'woken proxy resumes forwarding binary PCM on the same socket')
   ws.close(); await once(ws, 'close')
 })
+
+test('proxy forwards audio_output_protocol capability and relays binary downlink FLAC frames untouched', async t => {
+  const f = await fixture(t)
+  const ws = f.connect('online')
+  await once(ws, 'open')
+  const created = next(ws)
+  ws.send(JSON.stringify({
+    type: 'session.update',
+    client: { audio_output_protocol: 'audio_flac_binary_v1' },
+  }))
+  assert.equal((await created).type, 'session.created')
+  assert.equal(f.messages[0].client.audio_output_protocol, 'audio_flac_binary_v1')
+
+  const payload = Buffer.from([0x44, 0x46, 0x4c, 0x31, 0x00, 0x02, 0x7b, 0x7d, 0x66, 0x4c, 0x61, 0x43])
+  const received = new Promise(resolve => ws.once('message', (data, binary) => resolve({ data, binary })))
+  f.connections[0].send(payload, { binary: true })
+  const msg = await received
+  assert.equal(msg.binary, true)
+  assert.deepEqual(Buffer.from(msg.data), payload)
+  ws.close(); await once(ws, 'close')
+})

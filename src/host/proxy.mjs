@@ -228,7 +228,9 @@ export function registerDuetProxy(ctx, config = duetConfig(), feedback = null, c
                   ...(message.client?.audio_text_protocol === 'audio_text_delta_v1'
                     ? {audio_text_protocol:'audio_text_delta_v1'} : {}),
                   ...(message.client?.audio_stop_protocol === 'audio_stop_candidates_v1'
-                    ? {audio_stop_protocol:'audio_stop_candidates_v1'} : {})},
+                    ? {audio_stop_protocol:'audio_stop_candidates_v1'} : {}),
+                  ...(message.client?.audio_output_protocol === 'audio_flac_binary_v1'
+                    ? {audio_output_protocol:'audio_flac_binary_v1'} : {})},
                 session: {
                 type: 'realtime', preset_id: 'server_default',
                 duet_nickname: nickname,

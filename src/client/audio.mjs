@@ -1,10 +1,63 @@
-import { microphoneConstraints } from './microphone.mjs?v=0.4.0'
+import { microphoneConstraints } from './microphone.mjs?v=0.4.1'
 import { captionCue, captionAt, AudioCaptionTimeline } from '../shared/avatar.mjs'
 
 export const AUDIO_STOP_PROTOCOL = 'audio_stop_candidates_v1'
+export const AUDIO_OUTPUT_FLAC_PROTOCOL = 'audio_flac_binary_v1'
+const FLAC_FRAME_MAGIC = [0x44, 0x46, 0x4C, 0x31] // 'DFL1'
+const MAX_FLAC_META_BYTES = 8192
+const FLAC_PROBE_B64 = 'ZkxhQ4AAACIAoACgAAAAAAAAC7gA8AAAAKAE28ZtjkVZdpuzipLNb32d//h6CAAAnxMAAACIlQ=='
+const BASE_JITTER_LEAD_SEC = 0.04
+const MAX_JITTER_LEAD_SEC = 0.32
+const JITTER_BUMP_SEC = 0.06
+const JITTER_DECAY_SEC = 0.008
 
-/** Browser-owned microphone and PCM playback. No microphone is requested in tts_only. */
+let flacSupportPromise = null
+
+/** Probe native 48kHz FLAC decoding once via a tiny 55-byte lossless silence clip. */
+export function probeFlacDecodeSupport(globals = globalThis) {
+  if (flacSupportPromise) return flacSupportPromise
+  flacSupportPromise = (async () => {
+    const OfflineCtx = globals.OfflineAudioContext || globals.webkitOfflineAudioContext
+    if (typeof OfflineCtx !== 'function' || typeof atob !== 'function') return false
+    try {
+      const bin = Uint8Array.from(atob(FLAC_PROBE_B64), c => c.charCodeAt(0))
+      const ctx = new OfflineCtx(1, 1, 48000)
+      if (typeof ctx.decodeAudioData !== 'function') return false
+      const decoded = await ctx.decodeAudioData(bin.buffer.slice(0))
+      return Boolean(decoded && decoded.length > 0)
+    } catch {
+      return false
+    }
+  })()
+  return flacSupportPromise
+}
+
+/** Parse a DFL1 binary downlink audio frame into { meta, flacBuffer }. */
+export function parseFlacAudioFrame(data) {
+  const bytes = data instanceof ArrayBuffer
+    ? new Uint8Array(data)
+    : ArrayBuffer.isView(data)
+      ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+      : null
+  if (!bytes || bytes.byteLength <= 6) throw new Error('invalid_audio_binary_frame')
+  for (let i = 0; i < 4; i++) {
+    if (bytes[i] !== FLAC_FRAME_MAGIC[i]) throw new Error('invalid_audio_binary_magic')
+  }
+  const metaLen = (bytes[4] << 8) | bytes[5]
+  if (metaLen < 2 || metaLen > MAX_FLAC_META_BYTES || 6 + metaLen >= bytes.byteLength) {
+    throw new Error('invalid_audio_binary_meta')
+  }
+  const meta = JSON.parse(new TextDecoder().decode(bytes.subarray(6, 6 + metaLen)))
+  if (!meta || typeof meta !== 'object') throw new Error('invalid_audio_binary_meta')
+  const flacBuffer = bytes.slice(6 + metaLen).buffer
+  return { meta, flacBuffer }
+}
+
+/** Browser-owned microphone and PCM/FLAC playback. No microphone is requested in tts_only. */
 export class DuetAudio {
+  static FLAC_PROTOCOL = AUDIO_OUTPUT_FLAC_PROTOCOL
+  static probeFlacDecodeSupport = probeFlacDecodeSupport
+
   constructor() {
     this.context = null
     this.stream = null
@@ -14,6 +67,9 @@ export class DuetAudio {
     this.cleared = new Set()
     this.epoch = 0
     this.nextTime = 0
+    this.jitterLead = BASE_JITTER_LEAD_SEC
+    this.decodeChain = Promise.resolve()
+    this.pendingDecodes = 0
     this.tones = new Set()
     this.captureCleanup = null
     this.captionTimeline = new AudioCaptionTimeline()
@@ -128,8 +184,14 @@ export class DuetAudio {
     }
     if (event.type === 'output_audio_buffer.clear') { this.interrupt(event, send); return }
     if (event.type === 'response.output_audio.done') {
-      const response = this.responses.get(key)
-      if (response) { response.done = true; this.progress(send) }
+      const decodeEpoch = this.epoch
+      const finish = () => {
+        if (decodeEpoch !== this.epoch || this.cleared.has(key)) return
+        const response = this.responses.get(key)
+        if (response) { response.done = true; this.progress(send) }
+      }
+      if (this.pendingDecodes > 0) this.decodeChain = this.decodeChain.then(finish, finish)
+      else finish()
       return
     }
     if (event.type !== 'response.output_audio.delta') return
@@ -140,35 +202,84 @@ export class DuetAudio {
     const buffer = this.context.createBuffer(1, pcm.length, rate)
     const data = buffer.getChannelData(0)
     for (let i = 0; i < pcm.length; i++) data[i] = pcm[i] / 32768
+    this.scheduleBuffer(event, buffer, pcm.length, rate, send)
+  }
+
+  /** Decode and schedule a negotiated DFL1 lossless FLAC binary downlink frame. */
+  binaryEvent(raw, send, { prefix = '', onError = null } = {}) {
+    if (!this.context) return false
+    const { meta, flacBuffer } = parseFlacAudioFrame(raw)
+    if (meta.type !== 'response.output_audio.delta') return false
+    const event = typeof meta.response_id === 'string' && prefix
+      ? { ...meta, response_id: prefix + meta.response_id }
+      : meta
+    const key = `${event.response_id}:${event.generation}`
+    if (this.cleared.has(key)) return true
+    const decodeEpoch = this.epoch
+    const rate = Number(event.sample_rate || 48000)
+    const declaredSamples = Number.isInteger(event.sample_count) && event.sample_count > 0 ? event.sample_count : null
+    // Kick off decoding immediately on the browser audio decoder thread while
+    // preserving strict FIFO scheduling order via decodeChain.
+    const decodedPromise = Promise.resolve(this.context.decodeAudioData(flacBuffer))
+    this.pendingDecodes++
+    this.decodeChain = this.decodeChain.then(async () => {
+      try {
+        const buffer = await decodedPromise
+        if (decodeEpoch !== this.epoch || !this.context || this.cleared.has(key)) return
+        const sampleCount = declaredSamples ?? Math.max(1, Math.round(buffer.duration * rate))
+        this.scheduleBuffer(event, buffer, sampleCount, rate, send)
+      } catch (error) {
+        if (decodeEpoch === this.epoch && !this.cleared.has(key)) onError?.(error, event)
+      } finally {
+        this.pendingDecodes = Math.max(0, this.pendingDecodes - 1)
+      }
+    })
+    return true
+  }
+
+  scheduleBuffer(event, buffer, sampleCount, rate, send) {
+    if (!this.context || !sampleCount) return
+    const key = `${event.response_id}:${event.generation}`
+    if (this.cleared.has(key)) return
+    const segmentKey = JSON.stringify([event.response_id, event.segment_id ?? 0])
     const node = this.context.createBufferSource()
     node.buffer = buffer
     const gain = this.context.createGain()
     node.connect(gain)
     gain.connect(this.avatarOutput())
-    const start = Math.max(this.context.currentTime + 0.04, this.nextTime)
-    this.nextTime = start + pcm.length / rate
-    const response = this.responses.get(key) || { response_id: event.response_id, generation: event.generation, played: 0, basePlayed: 0, received: 0, chunks: [], send }
-    const chunk = { start, samples: pcm.length, rate, sampleStart: response.received, node, gain, ended: false }
-    let spoken=event.text
-    if(!spoken && this.spokenSegments.has(segmentKey)){
+    const now = this.context.currentTime
+    const existing = this.responses.get(key)
+    if (existing && existing.received > 0) {
+      if (this.nextTime > 0 && now > this.nextTime + 0.005) {
+        this.jitterLead = Math.min(MAX_JITTER_LEAD_SEC, this.jitterLead + JITTER_BUMP_SEC)
+      } else if (this.nextTime > now + 0.02) {
+        this.jitterLead = Math.max(BASE_JITTER_LEAD_SEC, this.jitterLead - JITTER_DECAY_SEC)
+      }
+    }
+    const start = Math.max(now + this.jitterLead, this.nextTime)
+    this.nextTime = start + sampleCount / rate
+    const response = existing || { response_id: event.response_id, generation: event.generation, played: 0, basePlayed: 0, received: 0, chunks: [], send }
+    const chunk = { start, samples: sampleCount, rate, sampleStart: response.received, node, gain, ended: false }
+    let spoken = event.text
+    if (!spoken && this.spokenSegments.has(segmentKey)) {
       // Approximate only when no TTS cue is available. Do not reveal a long
       // generated sentence in the first 80ms of playback.
-      if(response.legacySegment!==segmentKey){response.legacySegment=segmentKey;response.legacySeconds=0}
-      response.legacySeconds+=pcm.length/rate
-      spoken=Array.from(this.spokenSegments.get(segmentKey)).slice(0,Math.ceil(response.legacySeconds*7)).join('')
+      if (response.legacySegment !== segmentKey) { response.legacySegment = segmentKey; response.legacySeconds = 0 }
+      response.legacySeconds += sampleCount / rate
+      spoken = Array.from(this.spokenSegments.get(segmentKey)).slice(0, Math.ceil(response.legacySeconds * 7)).join('')
     }
-    chunk.caption = captionCue(response, spoken===event.text?event:{...event,text:spoken})
-    response.received += pcm.length
+    chunk.caption = captionCue(response, spoken === event.text ? event : { ...event, text: spoken })
+    response.received += sampleCount
     response.chunks.push(chunk)
     this.responses.set(key, response)
     this.nodes.add(node)
     node.onended = () => {
       const until = Math.min(this.context.currentTime, response.stopAt ?? Infinity)
       if (until > chunk.start) {
-        const played=this.playedAt(response,until)
-        const final=response.done && !response.stopping && !this.cleared.has(key) && played>=response.received
+        const played = this.playedAt(response, until)
+        const final = response.done && !response.stopping && !this.cleared.has(key) && played >= response.received
           ? this.spokenSegments.get(response.legacySegment)?.slice(-240) : null
-        this.avatarCaption = { text: this.captionTimeline.text(key,played) ?? final ?? captionAt(chunk.caption, (until-chunk.start)*rate/pcm.length), at: performance.now(), key, played }
+        this.avatarCaption = { text: this.captionTimeline.text(key, played) ?? final ?? captionAt(chunk.caption, (until - chunk.start) * rate / sampleCount), at: performance.now(), key, played }
       }
       chunk.ended = true
       this.nodes.delete(node); node.disconnect(); gain.disconnect()
@@ -314,6 +425,7 @@ export class DuetAudio {
     this.nodes.clear()
     this.responses.clear()
     this.nextTime = 0
+    this.jitterLead = BASE_JITTER_LEAD_SEC
     this.avatarCaption = null
     this.captionTimeline.clear()
     this.spokenSegments.clear()

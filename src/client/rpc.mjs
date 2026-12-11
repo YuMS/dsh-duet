@@ -138,6 +138,10 @@ export class HarnessRPCExecutor {
     }
   }
 
+  resetConnection() {
+    this.connectionId = null
+  }
+
   close() {
     this.closed = true
     for (const controller of this.controllers) controller.abort()

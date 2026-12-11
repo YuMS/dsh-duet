@@ -22,17 +22,41 @@ export class LocalWakeEngine {
     this.listening = false
     this.disposed = false
     this.queuedSamples = 0
+    this.processedSamples = 0
+    this.workerStartedAt = null
+    this.listenStartedAt = null
+    this.lastRequestType = null
     this.config = null
     this.lastHitAt = -Infinity
+  }
+
+  diagnosticSnapshot() {
+    const now = this.now()
+    const snapshot = {
+      queued_samples: this.queuedSamples,
+      pending_count: this.pending.size,
+      processed_samples: this.processedSamples,
+    }
+    if (this.lastRequestType) snapshot.last_request = this.lastRequestType
+    if (Number.isFinite(this.workerStartedAt)) {
+      snapshot.worker_uptime_ms = Math.max(0, Math.round(now - this.workerStartedAt))
+    }
+    if (Number.isFinite(this.listenStartedAt)) {
+      snapshot.listen_ms = Math.max(0, Math.round(now - this.listenStartedAt))
+    }
+    return snapshot
   }
 
   request(type, details = {}, transfer = [], timeout = 10000) {
     if (!this.worker || this.disposed) return Promise.reject(Error('wake_engine_closed'))
     const id = ++this.serial
+    this.lastRequestType = type
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id)
-        reject(Error(type === 'init' ? 'wake_model_load_timeout' : 'wake_engine_timeout'))
+        const err = Error(type === 'init' ? 'wake_model_load_timeout' : 'wake_engine_timeout')
+        err.wakeDetails = { ...this.diagnosticSnapshot(), phase: type === 'init' ? 'wake_init' : 'wake_listen' }
+        reject(err)
       }, timeout)
       this.pending.set(id, {resolve, reject, timer})
       try { this.worker.postMessage({id, type, ...details}, transfer) }
@@ -59,15 +83,32 @@ export class LocalWakeEngine {
     const files = await this.resolveModelFiles()
     if (this.disposed) throw Error('wake_engine_closed')
     this.worker = this.createWorker(this.workerURL)
+    this.workerStartedAt = this.now()
     this.worker.onmessage = ({data}) => {
-      if (data.type === 'fatal') { this.fatal(Error(data.error || 'wake_engine_failed')); return }
+      if (data.type === 'fatal') {
+        const err = Error(data.error || 'wake_engine_failed')
+        if (data.errorName) err.name = data.errorName
+        if (data.phase) err.wakeDetails = { phase: data.phase }
+        this.fatal(err); return
+      }
       const pending = this.pending.get(data.id)
       if (!pending) return
       this.pending.delete(data.id); clearTimeout(pending.timer)
-      if (data.error) pending.reject(Error(data.error))
+      if (data.error) {
+        const err = Error(data.error)
+        if (data.errorName) err.name = data.errorName
+        if (data.phase) err.wakeDetails = { phase: data.phase }
+        pending.reject(err)
+      }
       else pending.resolve(data)
     }
-    this.worker.onerror = () => this.fatal(Error('wake_engine_failed'))
+    this.worker.onerror = event => {
+      const err = Error('wake_worker_error')
+      if (event?.error?.name) err.name = event.error.name
+      else if (typeof ErrorEvent === 'function' && event instanceof ErrorEvent) err.name = 'ErrorEvent'
+      err.wakeDetails = { ...this.diagnosticSnapshot(), phase: 'wake_worker' }
+      this.fatal(err)
+    }
     this.loading = this.request('init', {
       assetBase: String(this.assetBase),
       modelBase: String(this.modelBase),
@@ -97,6 +138,8 @@ export class LocalWakeEngine {
     await this.request('reset')
     if (epoch !== this.epoch || this.disposed) return false
     this.queuedSamples = 0
+    this.processedSamples = 0
+    this.listenStartedAt = this.now()
     this.listening = true
     return true
   }
@@ -118,6 +161,7 @@ export class LocalWakeEngine {
     }
     const epoch = this.epoch, copy = samples instanceof Float32Array ? samples.slice() : new Float32Array(samples), length = copy.length
     this.queuedSamples += length
+    this.processedSamples += length
     this.request('samples', {samples: copy}, [copy.buffer]).then(result => {
       if (epoch !== this.epoch || !this.listening || this.disposed) return
       const hit = result.results?.[0]
@@ -150,15 +194,21 @@ export class LocalWakeEngine {
 
   feed(samples, sampleRate) { return this.process(samples, sampleRate) }
 
-  stop() { this.listening = false; ++this.epoch; this.queuedSamples = 0 }
+  stop() { this.listening = false; ++this.epoch; this.queuedSamples = 0; this.listenStartedAt = null }
 
   terminate(error) {
     this.stop()
-    this.worker?.terminate(); this.worker = null; this.loading = null; this.config = null
+    this.worker?.terminate(); this.worker = null; this.loading = null; this.config = null; this.workerStartedAt = null
     for (const pending of this.pending.values()) { clearTimeout(pending.timer); pending.reject(error) }
     this.pending.clear()
   }
 
-  fatal(error) { this.terminate(error); this.onError(error) }
+  fatal(error) {
+    if (error && typeof error === 'object') {
+      error.wakeDetails = { ...this.diagnosticSnapshot(), ...(error.wakeDetails || {}) }
+    }
+    this.terminate(error)
+    this.onError(error)
+  }
   dispose() { this.disposed = true; this.terminate(Error('wake_engine_closed')) }
 }

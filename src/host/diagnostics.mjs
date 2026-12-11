@@ -154,7 +154,8 @@ export class ConnectionDiagnostics {
     if (!this.pending.length) this.expires = now + TTL // Retain queued events, not session age.
     this.seen.add(row.event_id); row.sequence=this.count++; this.pending.push(row)
     this.outbox?.save(this)
-    this.schedule()
+    if (terminal && this.timer) { clearTimeout(this.timer); this.timer = null }
+    this.schedule(terminal ? 0 : 150)
     return true
   }
   offer(offer, config, endpoint) {

@@ -1,29 +1,29 @@
-import { DuetState, PLUGIN_VERSION } from '../shared/state.mjs?v=0.4.0'
-import { DuetAudio, AUDIO_STOP_PROTOCOL } from './audio.mjs?v=0.4.0'
-import { HarnessRPCExecutor, rpcNavigationSession } from './rpc.mjs?v=0.4.0'
-import { composerAccess, observeComposer, focusedSession, openLocalSession } from './composer.mjs?v=0.4.0'
-import { startComposerBridge } from './composer-bridge.mjs?v=0.4.0'
-import { mountTutorial } from './tutorial.mjs?v=0.4.0'
+import { DuetState, PLUGIN_VERSION } from '../shared/state.mjs?v=0.4.1'
+import { DuetAudio, AUDIO_STOP_PROTOCOL } from './audio.mjs?v=0.4.1'
+import { HarnessRPCExecutor, rpcNavigationSession } from './rpc.mjs?v=0.4.1'
+import { composerAccess, observeComposer, focusedSession, openLocalSession } from './composer.mjs?v=0.4.1'
+import { startComposerBridge } from './composer-bridge.mjs?v=0.4.1'
+import { mountTutorial } from './tutorial.mjs?v=0.4.1'
 import { mountAvatarTasks } from './avatar-tasks.mjs'
-import { tutorialAdapter } from './tutorial-adapter.mjs?v=0.4.0'
-import { mountRating } from './feedback.mjs?v=0.4.0'
-import { createAudioUploadConsent } from './consent.mjs?v=0.4.0'
-import { bindDuetShortcuts } from './shortcuts.mjs?v=0.4.0'
-import { nativeInteractions } from './interactions.mjs?v=0.4.0'
-import { mountConnectionHint } from './connection-hint.mjs?v=0.4.0'
-import { mountControlsLayout } from './controls-layout.mjs?v=0.4.0'
-import { mountNotice } from './notice.mjs?v=0.4.0'
-import { browserSessionCatalog, sessionCreationPayload } from './workspaces.mjs?v=0.4.0'
+import { tutorialAdapter } from './tutorial-adapter.mjs?v=0.4.1'
+import { mountRating } from './feedback.mjs?v=0.4.1'
+import { createAudioUploadConsent } from './consent.mjs?v=0.4.1'
+import { bindDuetShortcuts } from './shortcuts.mjs?v=0.4.1'
+import { nativeInteractions } from './interactions.mjs?v=0.4.1'
+import { mountConnectionHint } from './connection-hint.mjs?v=0.4.1'
+import { mountControlsLayout } from './controls-layout.mjs?v=0.4.1'
+import { mountNotice } from './notice.mjs?v=0.4.1'
+import { browserSessionCatalog, sessionCreationPayload } from './workspaces.mjs?v=0.4.1'
 import { workModeOnboarding } from './work-mode.mjs'
 import { agentEntryNavigation } from './agent-entry.mjs'
 import { workModeIssue, noteTaskVisit } from '../shared/work-mode.mjs'
-import { voiceSocketUrl, bindSettingsLink } from './transport.mjs?v=0.4.0'
-import { identityFetch, identityVoiceProtocols } from './identity.mjs?v=0.4.0'
-import { sessionLabel } from '../shared/catalog.mjs?v=0.4.0'
-import { resultNotification } from '../shared/result-notification.mjs?v=0.4.0'
-import { HarnessSync } from './harness-sync.mjs?v=0.4.0'
-import { LocalSync } from './local-sync.mjs?v=0.4.0'
-import { diagnosticPayload, diagnosticFailure, browserOperatingSystem, dshHostKind } from '../shared/diagnostics.mjs?v=0.4.0'
+import { voiceSocketUrl, bindSettingsLink } from './transport.mjs?v=0.4.1'
+import { identityFetch, identityVoiceProtocols } from './identity.mjs?v=0.4.1'
+import { sessionLabel } from '../shared/catalog.mjs?v=0.4.1'
+import { resultNotification } from '../shared/result-notification.mjs?v=0.4.1'
+import { HarnessSync } from './harness-sync.mjs?v=0.4.1'
+import { LocalSync } from './local-sync.mjs?v=0.4.1'
+import { diagnosticPayload, diagnosticFailure, browserOperatingSystem, dshHostKind } from '../shared/diagnostics.mjs?v=0.4.1'
 import { mountAvatar } from './avatar.mjs'
 import { mountAvatarSurfaces } from './avatar-surfaces.mjs'
 import { audioUnlockPanel } from '../shared/avatar-ui.mjs'
@@ -73,16 +73,26 @@ export function mountDuet(ctx) {
   let wakePreferences = readWakePreferences(), wakeRevision = 0, wakePrepared = false, currentNickname = null
   let activeMicSink = null, ownerRelease = null
   const releaseOwner = () => { ownerRelease?.(); ownerRelease = null }
+  const wakeFailureCode = error => (
+    typeof error?.message === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(error.message)
+      ? error.message
+      : 'wake_engine_failed'
+  )
+  const reportWakeEvent = data => {
+    if (state.connection) state.connection.report(data)
+    else diagnostic(data)
+  }
   const wakeCapture = new WakeCapture({engine:new LocalWakeEngine(),
     playing:()=>audio.playing(),
     onWake:hit=>{
-      diagnostic({event:'browser.wake_detected',keyword:hit.keyword || effectiveWakeKeyword(wakePreferences, currentNickname)})
+      reportWakeEvent({event:'browser.wake_detected',keyword:hit.keyword || effectiveWakeKeyword(wakePreferences, currentNickname)})
       void state.wake({reason:'wake_word', wakeContext:hit.wakeContext})
     },
     onError:error=>{
-      diagnostic({event:'browser.wake_failed',code:error?.message || 'wake_engine_failed'})
+      const code = wakeFailureCode(error)
+      reportWakeEvent({event:'browser.wake_failed',...(error?.wakeDetails || {}),code,...(error?.name?{name:error.name}:{})})
       notice('本地唤醒暂不可用，请重新打开交互模式。')
-      void state.setMode('off',{reason:'error',code:'wake_engine_failed'})
+      void state.setMode('off',{reason:'error',code})
     }})
   const capturePCM = pcm => {
     if (state.mode !== 'online') return
@@ -234,6 +244,7 @@ export function mountDuet(ctx) {
       feedbackTicket: null,
       report,
       send,
+      resetRpc: () => rpc.resetConnection(),
       bufferedAmount: () => ws?.bufferedAmount ?? 0,
       sendState: state => { if (state) send({ type: 'harness.state', state }) },
       playing: () => audio.playing(),
@@ -287,13 +298,17 @@ export function mountDuet(ctx) {
       if (closed) return
       if (mode === 'online' && !agentMode) stopBridge = startComposerBridge(ctx, connectionTraceId, fetch, localSync,
         (text,id)=>avatar?.inputWritten(text,id))
+      const flacSupported = Boolean(await DuetAudio.probeFlacDecodeSupport?.())
+      if (closed) return
       ws = new WebSocket(voiceSocketUrl({ mode, plugin_version: PLUGIN_VERSION, client_os: clientOs, host_kind: hostKind, client_trace_id: connectionTraceId, page_id: pageId }), identityVoiceProtocols())
+      ws.binaryType = 'arraybuffer'
       ws.onopen = () => {
         send({
           type: 'session.update',
           client: {
             audio_stop_protocol: AUDIO_STOP_PROTOCOL,
             audio_text_protocol: 'audio_text_delta_v1',
+            ...(flacSupported && DuetAudio.FLAC_PROTOCOL ? { audio_output_protocol: DuetAudio.FLAC_PROTOCOL } : {}),
             ...(mode === 'online' ? { sleep_protocol: 'sleep_standby_v1' } : {}),
           },
           ...(mode === 'online' ? { session: { idle_sleep_ms: state.wakeEnabled ? state.idleSleepMs : null } } : {}),
@@ -302,6 +317,23 @@ export function mountDuet(ctx) {
       }
       ws.onmessage = async event => {
         if (closed) return
+        if (event.data instanceof ArrayBuffer || ArrayBuffer.isView(event.data)) {
+          try {
+            audio.binaryEvent(event.data, sendPlayback, {
+              prefix: audioPrefix,
+              onError: error => {
+                report({ event: 'browser.message_failed', event_type: 'response.output_audio.delta',
+                  message: String(error?.message || error), stack: error?.stack })
+                if (!closed) receive({ type: 'error', code: 'voice_stream_failed' })
+              },
+            })
+          } catch (error) {
+            report({ event: 'browser.message_failed', event_type: 'binary_audio',
+              message: String(error?.message || error), stack: error?.stack })
+            if (!closed) receive({ type: 'error', code: 'voice_stream_failed' })
+          }
+          return
+        }
         let message
         try {
           message = JSON.parse(event.data)
@@ -445,18 +477,19 @@ export function mountDuet(ctx) {
       if (clientTraceId) hintShownConnectionId = clientTraceId
       activeMicSink = null
       if (wakePrepared) void wakeCapture.sleep()
-      diagnostic({ event: 'browser.interaction_sleep' })
+      reportWakeEvent({ event: 'browser.interaction_sleep' })
     },
     onWoken: () => {
       const conn = state.connection
       if (!conn) return
+      conn.resetRpc?.()
       activeMicSink = conn.send
       if (wakePrepared) wakeCapture.active(conn.send, { bufferedAmount: () => conn.bufferedAmount() })
-      diagnostic({ event: 'browser.wake_woken' })
+      reportWakeEvent({ event: 'browser.wake_woken' })
     },
     onWakeFailed: event => {
       if (wakePrepared) void wakeCapture.cancelWake()
-      diagnostic({ event: 'browser.wake_failed', code: event?.code || 'wake_failed' })
+      reportWakeEvent({ event: 'browser.wake_failed', code: event?.code || 'wake_failed' })
     },
   })
   const ensureWakeReady = async preferences => {
@@ -485,7 +518,7 @@ export function mountDuet(ctx) {
       if (error?.message !== 'wake_model_not_downloaded') {
         notice('唤醒模型加载失败，交互模式仍可正常使用。请在设置中重试。')
       }
-      diagnostic({ event: 'browser.wake_failed', code: error?.message || 'wake_engine_failed' })
+      reportWakeEvent({ event: 'browser.wake_failed', ...(error?.wakeDetails || {}), code: wakeFailureCode(error), ...(error?.name ? { name: error.name } : {}) })
       await state.configureWake({ enabled: false, idleSleepMs: null })
       return false
     }

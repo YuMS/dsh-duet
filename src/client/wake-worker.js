@@ -70,7 +70,18 @@ async function init(message) {
         locateFile: name => resource('vendor/' + name),
         onRuntimeInitialized() { resolve() },
         print() {}, printErr() {},
-        onAbort() { reject(Error('wake_wasm_failed')); postMessage({ type: 'fatal', error: 'wake_wasm_failed' }) },
+        onAbort(what) {
+          const text = typeof what === 'string' ? what : String(what || '')
+          const code = /out of memory|oom|cannot enlarge memory|memory/i.test(text)
+            ? 'wake_wasm_oom'
+            : /stack/i.test(text)
+              ? 'wake_wasm_stack_overflow'
+              : 'wake_wasm_failed'
+          const err = Error(code)
+          err.name = 'WasmAbort'
+          reject(err)
+          postMessage({ type: 'fatal', error: code, errorName: 'WasmAbort', phase: 'wake_worker' })
+        },
       }
       try { importScripts(resource('vendor/sherpa-onnx-kws.js'), resource('vendor/sherpa-onnx-wasm-kws-main.js')) }
       catch (error) { reject(error) }
@@ -231,5 +242,12 @@ onmessage = async ({ data: message }) => {
     else if (message.type === 'samples') result = feed(message.samples)
     else throw Error('wake_request_invalid')
     postMessage({ id: message.id, ...result })
-  } catch (error) { postMessage({ id: message.id, error: error.message || 'wake_engine_failed' }) }
+  } catch (error) {
+    postMessage({
+      id: message.id,
+      error: error?.message || 'wake_engine_failed',
+      ...(error?.name ? { errorName: error.name } : {}),
+      ...(typeof message?.type === 'string' ? { phase: message.type === 'init' ? 'wake_init' : 'wake_listen' } : {}),
+    })
+  }
 }
