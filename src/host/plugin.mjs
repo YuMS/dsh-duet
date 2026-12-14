@@ -149,6 +149,13 @@ function sendError(res, status, message) {
   sendJson(res, status, { detail: message })
 }
 
+async function readModelCatalog(ctx) {
+  const controller = ctx.get?.('modelController')
+  if (typeof controller?.catalog === 'function') return controller.catalog()
+  if (typeof ctx.sessionController?.modelCatalog === 'function') return ctx.sessionController.modelCatalog()
+  throw codedError('model_catalog_unavailable', '模型目录服务暂不可用', 503)
+}
+
 async function readJson(req, maximum = MAX_BODY_BYTES) {
   let size = 0
   const chunks = []
@@ -693,7 +700,7 @@ export function apply(ctx, options = {}) {
       return
     }
     if (req.method === 'GET' && pathname === `${ROUTE}/api/voice/work-options`) {
-      const models = await ctx.sessionController.modelCatalog()
+      const models = await readModelCatalog(ctx)
       const rows=ctx.workspaceRegistry.list()
       sendJson(res, 200, {dedicated_workspace_id:(await registeredDedicated(rows))?.id??null,
         workspaces:rows.map(w=>({id:w.id,path:w.path,name:w.title||w.name})),

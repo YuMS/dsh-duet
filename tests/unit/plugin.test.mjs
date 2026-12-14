@@ -130,17 +130,25 @@ test('a registered legacy dedicated directory keeps its identity; a same-named p
   assert.equal(result.body.id,'legacy');assert.equal(rows[1].title,'dsh-duet');assert.deepEqual(h.workspacePaths,[])
 })
 
-function makeHarness({ forkError, modernWorkspaces = false, rows=[{ id: 'ws-selected', path: '/work/selected' }],options = {}, authRejection, sessionId = 's1', cancel, agentService } = {}) {
+test('work-options reads DSH 0.3 modelController.catalog when sessionController.modelCatalog is absent',async()=>{
+  const catalog={default:{provider:'deepseek-official',model:'deepseek-flash'},groups:[{id:'deepseek-official',name:'DeepSeek',models:[{id:'deepseek-flash',name:'DeepSeek Flash'}]}],failures:[]}
+  const h=makeHarness({modelController:{catalog:async()=>catalog},legacyModelCatalog:false})
+  const res=await h.request('GET','/duplex-control/api/voice/work-options')
+  assert.equal(res.status,200)
+  assert.deepEqual(res.body.models,{default:catalog.default,groups:catalog.groups})
+})
+
+function makeHarness({ forkError, modernWorkspaces = false, rows=[{ id: 'ws-selected', path: '/work/selected' }],options = {}, authRejection, sessionId = 's1', cancel, agentService, modelController, legacyModelCatalog = true } = {}) {
   let handler
   const prompted = []
   const creations = [], workspacePaths = []
   const sessionItems = [{ sessionId, running: false, projections: { values: { title: '测试' } } }]
   const listeners = new Map()
   const ctx = {
-    get:name=>name==='duetAgent'?agentService:undefined,
+    get:name=>name==='duetAgent'?agentService:name==='modelController'?modelController:undefined,
     connection: { requestRejection: () => authRejection },
     sessionController: {
-      modelCatalog:async()=>({default:{provider:'fixture',model:'model'},groups:[{id:'fixture',name:'Fixture',models:[{id:'model',name:'Model'}]}],failures:[{secret:'not public'}]}),
+      ...(legacyModelCatalog ? { modelCatalog:async()=>({default:{provider:'fixture',model:'model'},groups:[{id:'fixture',name:'Fixture',models:[{id:'model',name:'Model'}]}],failures:[{secret:'not public'}]}) } : {}),
       ...(cancel ? { cancel } : {}),
       list: () => Promise.resolve({
         items: sessionItems,
