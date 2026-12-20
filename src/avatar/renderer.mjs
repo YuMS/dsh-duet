@@ -216,7 +216,7 @@ export function mountAvatarRenderer(root, { modelURL, onError = () => {}, onRead
       targetExpr.smile=Math.max(targetExpr.smile,.32*w)
       targetExpr.browUpL=Math.max(targetExpr.browUpL,.22*w)
       targetExpr.browUpR=Math.max(targetExpr.browUpR,.22*w)
-    }else if(input.mode==='online'&&input.ready&&!speaking&&!gesture){
+    }else if((input.mode==='online'||input.mode==='cua')&&input.ready&&!speaking&&!gesture){
       targetExpr.smile=Math.max(targetExpr.smile,.14)
       targetExpr.browUpL=Math.max(targetExpr.browUpL,.10)
       targetExpr.browUpR=Math.max(targetExpr.browUpR,.10)

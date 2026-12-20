@@ -34,6 +34,7 @@ export class AgentConnection {
     this.traceOptions=traceOptions
     this.taskActivity=traceOptions.taskActivity || null
     this.stopActivity=null
+    this.stopAlerts=null;this.pendingAlerts=[];this.healthTimer=null
     this.present=present;this.liveRequests=new Set();this.liveRunKeys=new Set();this.focusedResults=new Set()
     this.service = service; this.send = send; this.closed = false; this.ready = false
     this.inflight = null; this.stop = null; this.source = null
@@ -48,6 +49,11 @@ export class AgentConnection {
     try {
       this.source = await this.service.open(workspaceId, options)
       if (this.closed) throw Error('duet_agent_connection_closed')
+      const queuedAlerts = this.source.consumePendingAlerts?.() || []
+      for (const alert of queuedAlerts) this.queueAlert(alert)
+      if (this.source.subscribeAlerts) {
+        this.stopAlerts = this.source.subscribeAlerts(alert => this.showNotice(alert))
+      }
       if(this.source.trace)this.traceSender=new AgentTraceSender(this.source.trace,this.send,this.traceOptions)
       this.overview = this.source.overview()
       this.publishedRows = structuredClone(this.overview.sessions || {})
@@ -67,10 +73,40 @@ export class AgentConnection {
       this.stopActivity = this.taskActivity.subscribe(() => this.showTasks())
     }
     this.showTasks()
+    for (const alert of this.pendingAlerts.splice(0)) this.showNotice(alert)
     if(this.present && this.source.taskRows){
       this.uiTimer=setInterval(()=>this.showTasks(),5000);this.uiTimer.unref?.()
     }
+    if(this.source.isMainArchived && this.source.checkHealth){
+      this.healthTimer=setInterval(()=>{
+        if(!this.closed && this.source?.isMainArchived?.()){
+          void this.source.checkHealth('runtime').catch(()=>{})
+        }
+      },2000);this.healthTimer.unref?.()
+    }
     this.flush()
+  }
+  queueAlert(alert) {
+    if (!alert || typeof alert.text !== 'string' || !alert.text.trim()) return
+    const dedupKey = `${alert.code || ''}:${alert.error_code || ''}:${alert.session_id || ''}`
+    const idx = this.pendingAlerts.findIndex(item => `${item.code || ''}:${item.error_code || ''}:${item.session_id || ''}` === dedupKey)
+    if (idx >= 0) this.pendingAlerts[idx] = alert
+    else if (this.pendingAlerts.length < 8) this.pendingAlerts.push(alert)
+  }
+  showNotice(alert) {
+    if (!alert || this.closed || !this.present || typeof alert.text !== 'string' || !alert.text.trim()) return
+    if (!this.ready) { this.queueAlert(alert); return }
+    try {
+      this.present({
+        type: 'duet.local.notice',
+        code: alert.code || 'agent_notice',
+        level: alert.level === 'error' ? 'error' : alert.level === 'warning' ? 'warning' : 'info',
+        ...(typeof alert.title === 'string' && alert.title.trim() ? { title: alert.title.trim() } : {}),
+        text: alert.text.trim(),
+        persistent: alert.persistent === true,
+        ...(typeof alert.error_code === 'string' ? { error_code: alert.error_code } : {}),
+      })
+    } catch { /* Optional local notice. */ }
   }
   showTasks(events=[]) {
     if(!this.present||this.closed||!this.source?.taskRows)return
@@ -194,6 +230,7 @@ export class AgentConnection {
       else try {
         this.liveRequests.add(request_id)
         if(this.liveRequests.size>256)this.liveRequests.delete(this.liveRequests.values().next().value)
+        if (this.source.isMainArchived?.()) void this.source.checkHealth?.('request')?.catch?.(() => {})
         const body=this.source.receive({protocol:AGENT_PROTOCOL,request_id,message})
         if (body?.received !== true) throw Error('agent_delivery_unconfirmed')
         response={status:200,body}
@@ -217,10 +254,12 @@ export class AgentConnection {
   }
   close() {
     if(this.ready&&!this.closed)this.traceLab('voice.close',{})
-    clearInterval(this.uiTimer);this.liveRequests.clear()
+    clearInterval(this.uiTimer);clearInterval(this.healthTimer);this.healthTimer=null
+    this.pendingAlerts.length=0;this.liveRequests.clear()
     this.traceSender?.close()
     this.closed = true; this.stop?.(); this.stop = null
     this.stopActivity?.(); this.stopActivity = null
+    this.stopAlerts?.(); this.stopAlerts = null
     const active = this.service && leases.get(this.service)
     if (active?.get(this.workspaceId) === this) active.delete(this.workspaceId)
     // Detach delivery, not execution. The native Engine owns running tasks.

@@ -70,7 +70,8 @@ export async function launchAvatar({onCommand,onExit,signal,size,ownerKind='brow
           else if(ready&&msg.type==='surface_action')onCommand(avatarSurfaceAction(msg))
           else if(ready&&msg.type==='menu_action')onCommand(avatarMenuAction(msg))
           else if(ready&&msg.type==='avatar_geometry')onCommand({type:'avatar_geometry',position:avatarGeometry(msg.position)})
-          else if(ready&&msg.type==='mode'&&['online','tts_only'].includes(msg.mode))onCommand(msg)
+          else if(ready&&msg.type==='mode'&&['online','tts_only','cua'].includes(msg.mode))onCommand(msg)
+          else if(ready&&msg.type==='cua_tts'&&typeof msg.enabled==='boolean')onCommand({type:'cua_tts',enabled:msg.enabled})
           else if(ready&&msg.type==='wake')onCommand({type:'wake'})
           else if(ready&&msg.type==='size'&&Object.hasOwn(AVATAR_SIZES,msg.size))onCommand({type:'size',size:msg.size})
           else if(msg.type==='hide')onCommand({type:'hide'})
@@ -130,7 +131,7 @@ export function registerAvatarHost(ctx, {launch=launchAvatar,now=Date.now}={}) {
       ws.on('error',()=>{})
       ws.on('message',async raw=>{
         try{
-          alive=Date.now();liveness.touch(alive);if(alive-second>1000){second=alive;frames=0}if(++frames>40)throw Error('rate')
+          alive=Date.now();liveness.touch(alive);if(alive-second>1000){second=alive;frames=0}if(++frames>80)throw Error('rate')
           const msg=JSON.parse(raw)
           if(msg.type==='start'&&!starting&&!helper){
             if(owner&&owner!==ws){send({type:'fallback',reason:'desktop_in_use'});return}

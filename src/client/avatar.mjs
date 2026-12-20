@@ -10,14 +10,14 @@ import {AvatarActivityClock,avatarGeometry} from '../shared/avatar-activity.mjs'
 import {sidebarBounds} from './sidebar-layout.mjs'
 
 /** Page-bound presentation. The native helper cannot acquire its own voice session. */
-export function mountAvatar({controls, audio, state, notice, requestMode, requestWake=()=>{}, onSurfaceAction=()=>{}, onMenuAction=()=>{}, onStateChange=()=>{}, focusedSession=()=>null}) {
-  let dead=false,renderer,root,stage,caption,ws,native=false,epoch=0,loading=false,lastState='',timer
+export function mountAvatar({controls, audio, state, notice, requestMode, requestWake=()=>{}, requestCuaTts=()=>{}, getCuaTts=()=>false, onSurfaceAction=()=>{}, onMenuAction=()=>{}, onStateChange=()=>{}, focusedSession=()=>null}) {
+  let dead=false,renderer,root,stage,caption,cuaCaption,ws,native=false,epoch=0,loading=false,lastState='',timer
   let prefs=avatarPreferences()
   const closeConfirmation=avatarCloseConfirmation({floating:true,origin:'page',anchor:()=>controls()})
   let forceWebOnly=false,configLoaded=false
   let menu,localState,lastNotice,retryTimer,connectTimer,reconnect,retryCount=0,presentationMode='off'
   let desktopPosition=null,activityStartTimer
-  let taskCards=false
+  let taskCards=false,cuaText='',cuaSpeechText=''
   const snapshot=()=>({enabled:prefs.enabled,presentation:presentationMode,
     visible:!prefs.enabled?false:native?true:root?.dataset.ready==='true'
       ?!root.hidden&&document.visibilityState!=='hidden':presentationMode==='other'?null:false})
@@ -50,7 +50,10 @@ export function mountAvatar({controls, audio, state, notice, requestMode, reques
   const send=frame=>{if(ws?.readyState===1&&ws.bufferedAmount<16000){ws.send(JSON.stringify(frame));return true}return false}
   const frame=()=>{
     const s=state(),sample=audio.avatarSample?.() || {rms:0,viseme:'A',utterance:''}
-    return {type:'frame',mode:s.mode,ready:s.ready===true,sleeping:s.sleeping===true,waking:s.waking===true,size:prefs.size,rms:sample.rms,viseme:sample.viseme,utterance:sample.utterance,text:sample.text||''}
+    const text=s.mode==='cua'?(sample.text||cuaSpeechText):(sample.text||'')
+    const cua_text=s.mode==='cua'?cuaText:''
+    const cua_tts=s.mode==='cua'&&getCuaTts()===true
+    return {type:'frame',mode:s.mode,ready:s.ready===true,sleeping:s.sleeping===true,waking:s.waking===true,cua_tts,size:prefs.size,rms:sample.rms,viseme:sample.viseme,utterance:sample.utterance,text,cua_text}
   }
   const place=()=>{
     if(!root)return
@@ -77,6 +80,12 @@ export function mountAvatar({controls, audio, state, notice, requestMode, reques
       caption.style.position='relative';caption.style.bottom='auto';caption.style.left='auto';caption.style.right='auto'
       caption.style.width='calc(100% - 16px)';caption.style.maxHeight=`min(${{small:90,medium:180,large:260}[noticePreferences().bubble]}px,16vh)`
       caption.style.order='-1';if(!caption.hidden)caption.scrollTop=caption.scrollHeight
+      if(cuaCaption){
+        cuaCaption.style.position='relative';cuaCaption.style.bottom='auto';cuaCaption.style.left='auto';cuaCaption.style.right='auto'
+        cuaCaption.style.width='calc(100% - 16px)';cuaCaption.style.marginBottom='6px'
+        cuaCaption.style.maxHeight=`min(${{small:90,medium:180,large:260}[noticePreferences().bubble]}px,16vh)`
+        cuaCaption.style.order='-2';if(!cuaCaption.hidden)cuaCaption.scrollTop=cuaCaption.scrollHeight
+      }
       root.querySelector('[data-duet-caption-tail]').style.display='none'
       return
     }
@@ -93,13 +102,22 @@ export function mountAvatar({controls, audio, state, notice, requestMode, reques
         stage.style.transform=`translateX(${-width*.22}px) scale(${scale})`
       }
       const bubbleWidth=Math.min(base-8,innerWidth-16),left=parseFloat(root.style.left)
-      caption.style.width=`${bubbleWidth}px`;caption.style.left=`${Math.max(8,Math.min(innerWidth-bubbleWidth-8,left+width/2-bubbleWidth/2))-left}px`
-      caption.style.maxHeight=`${Math.max(30,Math.min({small:90,medium:180,large:260}[noticePreferences().bubble],top-18))}px`
+      const capLeft=`${Math.max(8,Math.min(innerWidth-bubbleWidth-8,left+width/2-bubbleWidth/2))-left}px`
+      const capBudget=Math.max(30,Math.min({small:90,medium:180,large:260}[noticePreferences().bubble],top-18))
+      caption.style.width=`${bubbleWidth}px`;caption.style.left=capLeft;caption.style.bottom='calc(100% + 10px)'
+      caption.style.maxHeight=`${cuaCaption&&!cuaCaption.hidden?Math.max(30,Math.round(capBudget*.45)):capBudget}px`
       // Reveal and constrain the caption before scrolling, including size changes.
       if(!caption.hidden)caption.scrollTop=caption.scrollHeight
+      if(cuaCaption){
+        const speechH=caption.hidden?0:caption.getBoundingClientRect().height+8
+        cuaCaption.style.position='absolute';cuaCaption.style.width=`${bubbleWidth}px`;cuaCaption.style.left=capLeft;cuaCaption.style.right='auto'
+        cuaCaption.style.bottom=`calc(100% + ${10+speechH}px)`
+        cuaCaption.style.maxHeight=`${Math.max(30,capBudget-speechH)}px`
+        if(!cuaCaption.hidden)cuaCaption.scrollTop=cuaCaption.scrollHeight
+      }
     }
   }
-  const clear=(reason='restart')=>{clearTimeout(activityStartTimer);activityStartTimer=null;activity.stop(reason);clearTimeout(retryTimer);clearTimeout(connectTimer);reconnect=null;retryCount=0;closeConfirmation.cancel();menu?.dispose();menu=null;epoch++;loading=false;native=false;desktopPosition=null;const old=ws;ws=null;old?.close();renderer?.dispose();renderer=null;root?.remove();root=null;clearInterval(timer);inputEffect.clear()}
+  const clear=(reason='restart')=>{clearTimeout(activityStartTimer);activityStartTimer=null;activity.stop(reason);clearTimeout(retryTimer);clearTimeout(connectTimer);reconnect=null;retryCount=0;closeConfirmation.cancel();menu?.dispose();menu=null;epoch++;loading=false;native=false;desktopPosition=null;const old=ws;ws=null;old?.close();renderer?.dispose();renderer=null;root?.remove();root=null;caption=null;cuaCaption=null;clearInterval(timer);inputEffect.clear()}
   const web=async ticket=>{
     if(dead||ticket!==epoch||renderer||loading)return
     loading=true
@@ -111,8 +129,9 @@ export function mountAvatar({controls, audio, state, notice, requestMode, reques
       stage=document.createElement('div');stage.style.cssText='position:absolute;left:0;top:0;height:210px;transform-origin:top left';stage.dataset.duetAvatarStage=''
       const viewport=document.createElement('div');viewport.style.cssText='width:100%;height:100%'
       caption=document.createElement('div');caption.dataset.duetCaption='';caption.style.cssText='position:absolute;bottom:calc(100% + 10px);left:4px;right:4px;box-sizing:border-box;text-align:left;font:13px system-ui;line-height:1.65;white-space:pre-wrap;overflow-wrap:anywhere;color:CanvasText;background:Canvas;border:1px solid color-mix(in srgb, CanvasText 12%, transparent);border-radius:16px;padding:12px 14px;max-height:180px;overflow-y:auto;box-shadow:0 6px 24px #0002;pointer-events:auto';caption.hidden=true
+      cuaCaption=document.createElement('div');cuaCaption.dataset.duetCuaCaption='';cuaCaption.style.cssText='position:absolute;bottom:calc(100% + 10px);left:4px;right:4px;box-sizing:border-box;text-align:left;font:13px system-ui;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere;color:CanvasText;background:color-mix(in srgb, Canvas 94%, #10b981);border:1px solid color-mix(in srgb, #10b981 50%, transparent);border-radius:16px;padding:10px 14px;max-height:180px;overflow-y:auto;box-shadow:0 6px 24px #0002;pointer-events:auto';cuaCaption.hidden=true
       const tail=document.createElement('div');tail.dataset.duetCaptionTail='';tail.style.cssText='position:absolute;bottom:calc(100% + 3px);left:48%;width:14px;height:14px;background:Canvas;transform:rotate(45deg);border-right:1px solid color-mix(in srgb, CanvasText 12%, transparent);border-bottom:1px solid color-mix(in srgb, CanvasText 12%, transparent)';tail.hidden=true
-      stage.append(viewport);root.append(stage,caption,tail);document.body.append(root);place()
+      stage.append(viewport);root.append(stage,cuaCaption,caption,tail);document.body.append(root);place()
       viewport.style.pointerEvents='auto';viewport.tabIndex=0;viewport.setAttribute('aria-label','duet 形象，右键打开菜单')
       menu=mountAvatarMenu({anchor:()=>root,send:onMenuAction})
       viewport.oncontextmenu=e=>menu.open(e)
@@ -170,6 +189,7 @@ export function mountAvatar({controls, audio, state, notice, requestMode, reques
             else if(value.type==='avatar_geometry'){desktopPosition=avatarGeometry(value.position);if(activityStartTimer&&native&&desktopPosition){clearTimeout(activityStartTimer);activityStartTimer=null;activity.start('desktop')}}
             else if(value.type==='fallback')fallback(value.reason)
             else if(value.type==='mode')requestMode(value.mode)
+            else if(value.type==='cua_tts'&&typeof value.enabled==='boolean')requestCuaTts(value.enabled)
             else if(value.type==='wake')requestWake()
             else if(value.type==='surface_action'&&native)onSurfaceAction(value)
             else if(value.type==='menu_action'&&native)onMenuAction(value)
@@ -196,11 +216,17 @@ export function mountAvatar({controls, audio, state, notice, requestMode, reques
       if(renderer){
         renderer.update(value)
         const captionChanged=caption.textContent!==value.text||caption.hidden===Boolean(value.text)
+        const cuaChanged=Boolean(cuaCaption)&&(cuaCaption.textContent!==value.cua_text||cuaCaption.hidden===Boolean(value.cua_text))
         if(caption.textContent!==value.text)caption.textContent=value.text
-        caption.hidden=!value.text;root.querySelector('[data-duet-caption-tail]').hidden=!value.text
+        caption.hidden=!value.text
+        if(cuaCaption){
+          if(cuaCaption.textContent!==value.cua_text)cuaCaption.textContent=value.cua_text
+          cuaCaption.hidden=!value.cua_text
+        }
+        root.querySelector('[data-duet-caption-tail]').hidden=!value.text&&!value.cua_text
         const c=controls(),r=c?.getBoundingClientRect()
         const placeKey=`${c?.dataset.compact||''}|${r?`${Math.round(r.left)},${Math.round(r.top)},${Math.round(r.width)}`:''}|${innerWidth}x${innerHeight}|${prefs.size}|${taskCards}`
-        if(captionChanged||placeKey!==lastWebPlaceKey){lastWebPlaceKey=placeKey;place()}
+        if(captionChanged||cuaChanged||placeKey!==lastWebPlaceKey){lastWebPlaceKey=placeKey;place()}
       }
       // Active speech at 20 Hz; idle state at 1 Hz. No PCM or microphone data.
       if(native&&(summary!==lastState||now-lastFrame>=1000)){send(value);lastState=summary;lastFrame=now}
@@ -257,6 +283,40 @@ export function mountAvatar({controls, audio, state, notice, requestMode, reques
       if(native&&text&&focusedSession()===id)send({type:'input_effect',text:text.slice(0,600)})
     }catch{inputEffect.clear()}},
     cancelInput(){inputEffect.clear();if(native)send({type:'clear_input_effect'})},
+    setCuaText(text){
+      const next=typeof text==='string'?text.trim().slice(-240):''
+      if(next===cuaText)return
+      cuaText=next
+      if(native)return
+      const value=frame()
+      if(renderer){
+        renderer.update(value)
+        if(cuaCaption){
+          if(cuaCaption.textContent!==value.cua_text)cuaCaption.textContent=value.cua_text
+          cuaCaption.hidden=!value.cua_text
+          const tail=root?.querySelector('[data-duet-caption-tail]')
+          if(tail)tail.hidden=!value.text&&!value.cua_text
+          place()
+        }
+      }
+    },
+    setCuaSpeechText(text){
+      const next=typeof text==='string'?text.trim().slice(-240):''
+      if(next===cuaSpeechText)return
+      cuaSpeechText=next
+      if(native)return
+      const value=frame()
+      if(renderer){
+        renderer.update(value)
+        if(caption){
+          if(caption.textContent!==value.text)caption.textContent=value.text
+          caption.hidden=!value.text
+          const tail=root?.querySelector('[data-duet-caption-tail]')
+          if(tail)tail.hidden=!value.text&&!value.cua_text
+          place()
+        }
+      }
+    },
     event(){}, // Captions and mouth animation are driven solely by actual PCM playback.
     dispose(){dead=true;clearInterval(activityTimer);window.removeEventListener('pagehide',pagehide);closeConfirmation.dispose();inputEffect.dispose();configAbort.abort();clearTimeout(configTimeout);clear('unmount');window.removeEventListener('storage',changed);window.removeEventListener('focus',rememberOwner);window.removeEventListener('online',resume);window.removeEventListener('pageshow',resume);window.removeEventListener('focus',resume);document.removeEventListener('visibilitychange',resume);publishPresentation('off');channel?.close()},
   }

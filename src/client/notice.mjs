@@ -26,9 +26,22 @@ export function mountNotice(anchor) {
   const observer = new ResizeObserver(position)
   observer.observe(panel)
   return {
-    show(text, {upgrade = false, releaseNotes, releases = [], currentVersion, targetVersion} = {}) {
+    visible: () => !panel.hidden,
+    show(text, {upgrade = false, releaseNotes, releases = [], currentVersion, targetVersion, title, tone = 'info', persistent = false} = {}) {
       if (disposed) return
       clearTimeout(timer); panel.textContent = text; panel.hidden = false
+      const palettes = {
+        info: { bg: '#eff9ff', color: '#163c56', border: '#a5d8f4', btnBg: '#dcefff', btnColor: '#185a89' },
+        warning: { bg: '#fff8eb', color: '#5c3b07', border: '#f0cb83', btnBg: '#ffefc9', btnColor: '#7a4b00' },
+        error: { bg: '#fff3f3', color: '#6b1d1d', border: '#f0b4b4', btnBg: '#fde2e2', btnColor: '#8c1d1d' },
+      }
+      const resolvedTone = upgrade ? 'info' : (palettes[tone] ? tone : 'info')
+      const palette = palettes[resolvedTone]
+      panel.style.background = palette.bg
+      panel.style.color = palette.color
+      panel.style.borderColor = palette.border
+      panel.dataset.duetNoticeTone = resolvedTone
+      panel.setAttribute('role', resolvedTone === 'info' ? 'status' : 'alert')
       if (upgrade) {
         panel.textContent = ''
         const heading=document.createElement('strong');heading.textContent='duet 有新版本';heading.style.cssText='display:block;font-size:16px;margin-bottom:8px'
@@ -76,6 +89,27 @@ export function mountNotice(anchor) {
         const close = document.createElement('button'); close.type = 'button'; close.textContent = '知道了'; close.onclick = hide
         close.style.cssText='font:inherit;padding:7px 15px;border-radius:8px;border:1px solid #a5d8f4;background:#dcefff;color:#185a89;cursor:pointer'
         actions.append(close);panel.append(actions)
+      } else if (persistent || title || resolvedTone !== 'info') {
+        panel.textContent = ''
+        if (typeof title === 'string' && title.trim()) {
+          const heading = document.createElement('strong')
+          heading.dataset.duetNoticeTitle = ''
+          heading.textContent = title.trim()
+          heading.style.cssText = 'display:block;font-size:15px;margin-bottom:6px'
+          panel.append(heading)
+        }
+        const message = document.createElement('p')
+        message.dataset.duetNoticeBody = ''
+        message.textContent = text
+        message.style.cssText = 'margin:0;white-space:pre-wrap'
+        panel.append(message)
+        const actions = document.createElement('div')
+        actions.style.cssText = 'display:flex;justify-content:flex-end;margin-top:12px'
+        const close = document.createElement('button')
+        close.type = 'button'; close.textContent = '知道了'; close.onclick = hide
+        close.style.cssText = `font:inherit;padding:6px 14px;border-radius:8px;border:1px solid ${palette.border};background:${palette.btnBg};color:${palette.btnColor};cursor:pointer`
+        actions.append(close); panel.append(actions)
+        if (!persistent) timer = setTimeout(hide, 12000)
       } else timer = setTimeout(hide, 8000)
       position()
     },

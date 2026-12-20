@@ -12,9 +12,13 @@ export class LocalWakeEngine {
     continuous = false,
     cooldownMs = 800,
     now = () => performance.now(),
+    fetchWorkerScript = url => fetch(url, { credentials: 'same-origin', cache: 'no-store' }),
+    createObjectURL = blob => URL.createObjectURL(blob),
+    revokeObjectURL = url => URL.revokeObjectURL(url),
     createWorker = url => new Worker(url), loadTimeout = 60000} = {}) {
-    Object.assign(this, {onWake, onError, workerURL, assetBase, modelBase, modelFiles, fetchModelStatus, continuous, cooldownMs, now, createWorker, loadTimeout})
+    Object.assign(this, {onWake, onError, workerURL, assetBase, modelBase, modelFiles, fetchModelStatus, continuous, cooldownMs, now, fetchWorkerScript, createObjectURL, revokeObjectURL, createWorker, loadTimeout})
     this.worker = null
+    this.blobUrl = null
     this.loading = null
     this.pending = new Map()
     this.serial = 0
@@ -82,38 +86,93 @@ export class LocalWakeEngine {
     if (this.loading) return this.loading
     const files = await this.resolveModelFiles()
     if (this.disposed) throw Error('wake_engine_closed')
-    this.worker = this.createWorker(this.workerURL)
-    this.workerStartedAt = this.now()
-    this.worker.onmessage = ({data}) => {
-      if (data.type === 'fatal') {
-        const err = Error(data.error || 'wake_engine_failed')
-        if (data.errorName) err.name = data.errorName
-        if (data.phase) err.wakeDetails = { phase: data.phase }
-        this.fatal(err); return
+    const boot = (url, { allowBlobFallback = false, isBlobFallback = false } = {}) => {
+      this.worker = this.createWorker(url)
+      this.workerStartedAt = this.now()
+      let initSettled = false
+      let rejectInit = null
+      this.worker.onmessage = ({data}) => {
+        if (data.type === 'fatal') {
+          const err = Error(data.error || 'wake_engine_failed')
+          if (data.errorName) err.name = data.errorName
+          if (data.phase) err.wakeDetails = { phase: data.phase }
+          this.fatal(err); return
+        }
+        const pending = this.pending.get(data.id)
+        if (!pending) return
+        this.pending.delete(data.id); clearTimeout(pending.timer)
+        if (data.error) {
+          const err = Error(data.error)
+          if (data.errorName) err.name = data.errorName
+          if (data.phase) err.wakeDetails = { phase: data.phase }
+          pending.reject(err)
+        }
+        else pending.resolve(data)
       }
-      const pending = this.pending.get(data.id)
-      if (!pending) return
-      this.pending.delete(data.id); clearTimeout(pending.timer)
-      if (data.error) {
-        const err = Error(data.error)
-        if (data.errorName) err.name = data.errorName
-        if (data.phase) err.wakeDetails = { phase: data.phase }
-        pending.reject(err)
+      this.worker.onerror = event => {
+        const isScriptError = Boolean(event?.error?.name) || (typeof ErrorEvent === 'function' && event instanceof ErrorEvent)
+        if (allowBlobFallback && !initSettled && !isScriptError && this.processedSamples === 0) {
+          const retryErr = Error('wake_worker_error')
+          retryErr.wakeDetails = { ...this.diagnosticSnapshot(), phase: 'wake_worker' }
+          retryErr._retryWithBlob = true
+          rejectInit?.(retryErr)
+          return
+        }
+        const code = isScriptError
+          ? 'wake_worker_script_error'
+          : isBlobFallback
+            ? 'wake_worker_blob_fallback_failed'
+            : 'wake_worker_error'
+        const err = Error(code)
+        if (event?.error?.name) err.name = event.error.name
+        else if (typeof ErrorEvent === 'function' && event instanceof ErrorEvent) err.name = 'ErrorEvent'
+        err.wakeDetails = { ...this.diagnosticSnapshot(), phase: 'wake_worker' }
+        this.fatal(err)
       }
-      else pending.resolve(data)
+      const initPromise = new Promise((resolve, reject) => {
+        rejectInit = reject
+        this.request('init', {
+          assetBase: String(this.assetBase),
+          modelBase: String(this.modelBase),
+          modelFiles: files,
+        }, [], this.loadTimeout).then(resolve, reject)
+      })
+      return initPromise.finally(() => { initSettled = true; rejectInit = null })
     }
-    this.worker.onerror = event => {
-      const err = Error('wake_worker_error')
-      if (event?.error?.name) err.name = event.error.name
-      else if (typeof ErrorEvent === 'function' && event instanceof ErrorEvent) err.name = 'ErrorEvent'
-      err.wakeDetails = { ...this.diagnosticSnapshot(), phase: 'wake_worker' }
-      this.fatal(err)
-    }
-    this.loading = this.request('init', {
-      assetBase: String(this.assetBase),
-      modelBase: String(this.modelBase),
-      modelFiles: files,
-    }, [], this.loadTimeout)
+    this.loading = (async () => {
+      try {
+        return await boot(this.workerURL, { allowBlobFallback: true })
+      } catch (error) {
+        if (!error?._retryWithBlob || this.disposed) throw error
+        // Tear down the failed direct worker without bumping this.epoch or invoking onError, then probe & fall back via Blob URL.
+        this.worker?.terminate(); this.worker = null; this.workerStartedAt = null
+        for (const pending of this.pending.values()) { clearTimeout(pending.timer); pending.reject(error) }
+        this.pending.clear()
+        let response
+        try { response = await this.fetchWorkerScript(this.workerURL) }
+        catch (fetchError) {
+          const err = Error('wake_worker_http_error')
+          if (fetchError?.name) err.name = fetchError.name
+          err.wakeDetails = { ...this.diagnosticSnapshot(), phase: 'wake_worker' }
+          throw err
+        }
+        if (!response?.ok) {
+          const err = Error('wake_worker_http_error')
+          err.wakeDetails = { ...this.diagnosticSnapshot(), phase: 'wake_worker', ...(Number.isInteger(response?.status) ? { status: response.status } : {}) }
+          throw err
+        }
+        const source = await response.text()
+        if (this.disposed) throw Error('wake_engine_closed')
+        const blobUrl = this.createObjectURL(new Blob([source], { type: 'text/javascript; charset=utf-8' }))
+        this.blobUrl = blobUrl
+        try {
+          return await boot(blobUrl, { isBlobFallback: true })
+        } finally {
+          if (this.blobUrl === blobUrl) this.blobUrl = null
+          try { this.revokeObjectURL(blobUrl) } catch { /* ignore */ }
+        }
+      }
+    })()
     try { return await this.loading }
     catch (error) { this.terminate(error); throw error }
   }
@@ -199,6 +258,7 @@ export class LocalWakeEngine {
   terminate(error) {
     this.stop()
     this.worker?.terminate(); this.worker = null; this.loading = null; this.config = null; this.workerStartedAt = null
+    if (this.blobUrl) { const url = this.blobUrl; this.blobUrl = null; try { this.revokeObjectURL(url) } catch { /* ignore */ } }
     for (const pending of this.pending.values()) { clearTimeout(pending.timer); pending.reject(error) }
     this.pending.clear()
   }

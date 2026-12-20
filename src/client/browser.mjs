@@ -1,29 +1,29 @@
-import { DuetState, PLUGIN_VERSION } from '../shared/state.mjs?v=0.4.2'
-import { DuetAudio, AUDIO_STOP_PROTOCOL } from './audio.mjs?v=0.4.2'
-import { HarnessRPCExecutor, rpcNavigationSession } from './rpc.mjs?v=0.4.2'
-import { composerAccess, observeComposer, focusedSession, openLocalSession } from './composer.mjs?v=0.4.2'
-import { startComposerBridge } from './composer-bridge.mjs?v=0.4.2'
-import { mountTutorial } from './tutorial.mjs?v=0.4.2'
+import { DuetState, PLUGIN_VERSION } from '../shared/state.mjs?v=0.5.0'
+import { DuetAudio, AUDIO_STOP_PROTOCOL } from './audio.mjs?v=0.5.0'
+import { HarnessRPCExecutor, rpcNavigationSession } from './rpc.mjs?v=0.5.0'
+import { composerAccess, observeComposer, focusedSession, openLocalSession } from './composer.mjs?v=0.5.0'
+import { startComposerBridge } from './composer-bridge.mjs?v=0.5.0'
+import { mountTutorial } from './tutorial.mjs?v=0.5.0'
 import { mountAvatarTasks } from './avatar-tasks.mjs'
-import { tutorialAdapter } from './tutorial-adapter.mjs?v=0.4.2'
-import { mountRating } from './feedback.mjs?v=0.4.2'
-import { createAudioUploadConsent } from './consent.mjs?v=0.4.2'
-import { bindDuetShortcuts } from './shortcuts.mjs?v=0.4.2'
-import { nativeInteractions } from './interactions.mjs?v=0.4.2'
-import { mountConnectionHint } from './connection-hint.mjs?v=0.4.2'
-import { mountControlsLayout } from './controls-layout.mjs?v=0.4.2'
-import { mountNotice } from './notice.mjs?v=0.4.2'
-import { browserSessionCatalog, sessionCreationPayload } from './workspaces.mjs?v=0.4.2'
+import { tutorialAdapter } from './tutorial-adapter.mjs?v=0.5.0'
+import { mountRating } from './feedback.mjs?v=0.5.0'
+import { createAudioUploadConsent } from './consent.mjs?v=0.5.0'
+import { bindDuetShortcuts } from './shortcuts.mjs?v=0.5.0'
+import { nativeInteractions } from './interactions.mjs?v=0.5.0'
+import { mountConnectionHint } from './connection-hint.mjs?v=0.5.0'
+import { mountControlsLayout } from './controls-layout.mjs?v=0.5.0'
+import { mountNotice } from './notice.mjs?v=0.5.0'
+import { browserSessionCatalog, sessionCreationPayload } from './workspaces.mjs?v=0.5.0'
 import { workModeOnboarding } from './work-mode.mjs'
 import { agentEntryNavigation } from './agent-entry.mjs'
 import { workModeIssue, noteTaskVisit } from '../shared/work-mode.mjs'
-import { voiceSocketUrl, bindSettingsLink } from './transport.mjs?v=0.4.2'
-import { identityFetch, identityVoiceProtocols } from './identity.mjs?v=0.4.2'
-import { sessionLabel } from '../shared/catalog.mjs?v=0.4.2'
-import { resultNotification } from '../shared/result-notification.mjs?v=0.4.2'
-import { HarnessSync } from './harness-sync.mjs?v=0.4.2'
-import { LocalSync } from './local-sync.mjs?v=0.4.2'
-import { diagnosticPayload, diagnosticFailure, browserOperatingSystem, dshHostKind } from '../shared/diagnostics.mjs?v=0.4.2'
+import { voiceSocketUrl, bindSettingsLink } from './transport.mjs?v=0.5.0'
+import { identityFetch, identityVoiceProtocols } from './identity.mjs?v=0.5.0'
+import { sessionLabel } from '../shared/catalog.mjs?v=0.5.0'
+import { resultNotification } from '../shared/result-notification.mjs?v=0.5.0'
+import { HarnessSync } from './harness-sync.mjs?v=0.5.0'
+import { LocalSync } from './local-sync.mjs?v=0.5.0'
+import { diagnosticPayload, diagnosticFailure, browserOperatingSystem, dshHostKind } from '../shared/diagnostics.mjs?v=0.5.0'
 import { mountAvatar } from './avatar.mjs'
 import { mountAvatarSurfaces } from './avatar-surfaces.mjs'
 import { audioUnlockPanel } from '../shared/avatar-ui.mjs'
@@ -31,6 +31,10 @@ import { LocalWakeEngine } from './wake-engine.mjs'
 import { WakeCapture } from './wake-capture.mjs'
 import { mountWakePromo, shouldShowWakePromo } from './wake-promo.mjs'
 import { readWakePreferences, subscribeWakePreferences, effectiveWakeKeyword } from '../shared/wake-preferences.mjs'
+import { readCuaPreferences, subscribeCuaPreferences } from '../shared/cua-preferences.mjs'
+import { mountCuaHud } from './cua-hud.mjs?v=0.5.0'
+import { runCuaPreflight } from './cua-preflight.mjs?v=0.5.0'
+import { mountCuaApprovalWatcher } from './cua-approval.mjs?v=0.5.0'
 
 export function mountDuet(ctx) {
   const pageId = crypto.randomUUID()
@@ -49,7 +53,132 @@ export function mountDuet(ctx) {
   let localSync,avatarTasks,closeMenuSettings
   let clientTraceId = null, diagnosticCount = 0, hintShownConnectionId = null
   let connectionGuidance = null, reportHintShown = null, connectionWorkMode = null
-  let tutorial, teaching, ratingPanel, connectionHint, wakePromo, stopControlsLayout, stopSettings, avatar
+  let tutorial, teaching, ratingPanel, connectionHint, wakePromo, stopControlsLayout, stopSettings, avatar, cuaHud, cuaApproval
+  let cuaBubbleCmd = ''
+  let cuaBubbleThinking = ''
+  let cuaBubbleStep = ''
+  let cuaActiveSessionId = null
+  let cuaPendingApproval = null
+  let cuaSpeechKey = ''
+  let cuaSpeechBuf = ''
+  let cuaSpeechTimer = null
+  const cuaSpeechSeen = new Set()
+  let cuaVoiceBroadcast = readCuaPreferences().voiceBroadcast
+  let cuaPreflightRunning = false
+  const applyCuaVoiceBroadcast = enabled => {
+    const next = enabled === true
+    if (next === cuaVoiceBroadcast) return
+    cuaVoiceBroadcast = next
+    draw(state)
+    if (state.mode === 'cua' && state.connection) {
+      if (cuaVoiceBroadcast) void audio.prepare().catch(() => {})
+      state.connection.send({ type: 'cua.direct.tts', enabled: cuaVoiceBroadcast })
+      clearCuaSpeech()
+      if (!cuaVoiceBroadcast) audio.clear?.()
+    }
+  }
+  const clearCuaSpeech = () => {
+    clearTimeout(cuaSpeechTimer); cuaSpeechTimer = null
+    cuaSpeechKey = ''; cuaSpeechBuf = ''; cuaSpeechSeen.clear()
+    avatar?.setCuaSpeechText?.('')
+    cuaHud?.updateSpeech?.('')
+  }
+  const ingestCuaSpeech = message => {
+    if (!message || typeof message !== 'object') return
+    if (message.event_id) {
+      if (cuaSpeechSeen.has(message.event_id)) return
+      cuaSpeechSeen.add(message.event_id)
+      while (cuaSpeechSeen.size > 512) cuaSpeechSeen.delete(cuaSpeechSeen.values().next().value)
+    }
+    const key = `${message.response_id ?? ''}:${message.generation ?? 0}`
+    if (key !== cuaSpeechKey) {
+      cuaSpeechKey = key
+      cuaSpeechBuf = ''
+    }
+    if (message.type === 'response.output_text.delta') {
+      if (typeof message.full_text === 'string' && message.full_text) {
+        cuaSpeechBuf = message.full_text.slice(-2000)
+      } else if (typeof message.delta === 'string' && message.delta) {
+        cuaSpeechBuf = (cuaSpeechBuf + message.delta).slice(-2000)
+      }
+    } else if (message.type === 'response.output_text.done') {
+      if (typeof message.text === 'string' && message.text) {
+        cuaSpeechBuf = message.text.slice(-2000)
+      }
+    }
+    const shown = cuaSpeechBuf.trim()
+    if (!shown) return
+    avatar?.setCuaSpeechText?.(shown)
+    cuaHud?.updateSpeech?.(shown)
+    clearTimeout(cuaSpeechTimer)
+    cuaSpeechTimer = setTimeout(() => {
+      cuaSpeechTimer = null
+      cuaSpeechBuf = ''
+      avatar?.setCuaSpeechText?.('')
+      cuaHud?.updateSpeech?.('')
+    }, 5000)
+  }
+  const useAvatarCuaBubble = () => avatar?.snapshot?.().enabled === true
+  const clipHead = (text, max) => {
+    const clean = String(text || '').replace(/\s+/gu, ' ').trim()
+    return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean
+  }
+  const clipTail = (text, max) => {
+    const clean = String(text || '').replace(/\n{2,}/gu, '\n').trim()
+    return clean.length > max ? `…${clean.slice(-(max - 1))}` : clean
+  }
+  const formatCuaBubble = frame => {
+    if (cuaPendingApproval?.bubble) return cuaPendingApproval.bubble
+    const dur = typeof frame?.elapsed_ms === 'number' && Number.isFinite(frame.elapsed_ms) && frame.elapsed_ms > 0
+      ? ` (${(frame.elapsed_ms / 1000).toFixed(1)}s)` : ''
+    const header = cuaBubbleCmd ? `你：${clipHead(cuaBubbleCmd, 32)}` : ''
+    if (frame?.phase === 'ready') {
+      cuaBubbleThinking = ''; cuaBubbleStep = ''
+      return '🖥️ 电脑操作已就绪\n直接说指令即可'
+    }
+    if (frame?.phase === 'warming') {
+      cuaBubbleThinking = ''; cuaBubbleStep = ''
+      return '🖥️ 正在预热电脑操作环境…'
+    }
+    if (frame?.phase === 'command') {
+      cuaBubbleCmd = String(frame.text || '').trim().slice(0, 80)
+      cuaBubbleThinking = ''
+      cuaBubbleStep = ''
+      return `你：${clipHead(cuaBubbleCmd, 36)}\n💭 正在思考…`
+    }
+    if (frame?.phase === 'thinking') {
+      cuaBubbleThinking = String(frame.text || '').trim()
+      const thought = clipTail(cuaBubbleThinking, header ? 182 : 218)
+      return [header, thought ? `💭 ${thought}` : '💭 正在思考…'].filter(Boolean).join('\n')
+    }
+    if (frame?.phase === 'tool') {
+      const detail = typeof frame.detail === 'string' && frame.detail.trim()
+        ? frame.detail.trim()
+        : (frame.tool === 'cua_run_code' ? '操作电脑中…' : `调用 ${frame.tool || '工具'}…`)
+      cuaBubbleStep = clipHead(detail, 64)
+      const thoughtLine = cuaBubbleThinking ? `💭 ${clipTail(cuaBubbleThinking, 112)}` : ''
+      return [header, thoughtLine, `⚡ ${cuaBubbleStep}`].filter(Boolean).join('\n')
+    }
+    if (frame?.phase === 'delta') {
+      cuaBubbleStep = ''
+      const body = clipTail(String(frame.text || '').trim(), header ? 186 : 224)
+      return [header, body].filter(Boolean).join('\n')
+    }
+    if (frame?.phase === 'reply' || frame?.phase === 'idle') {
+      cuaBubbleThinking = ''; cuaBubbleStep = ''
+      const body = clipTail(String(frame.text || '').trim() || '已完成', header ? 176 : 214)
+      return [header, `✓ ${body}${dur}`].filter(Boolean).join('\n')
+    }
+    if (frame?.phase === 'stopped') {
+      cuaBubbleThinking = ''; cuaBubbleStep = ''
+      return '⏹ 已停止当前操作 — 待命'
+    }
+    if (frame?.phase === 'error') {
+      cuaBubbleThinking = ''; cuaBubbleStep = ''
+      return `⚠ ${clipTail(String(frame.text || '执行出错').trim(), 220)}`
+    }
+    return ''
+  }
   const syncWakeDot = () => {
     const dot = controls?.querySelector('[data-duet-wake-dot]')
     if (dot) dot.hidden = !shouldShowWakePromo(wakePreferences)
@@ -95,6 +224,7 @@ export function mountDuet(ctx) {
       void state.setMode('off',{reason:'error',code})
     }})
   const capturePCM = pcm => {
+    if (state.mode === 'cua') { activeMicSink?.(pcm); return }
     if (state.mode !== 'online') return
     if (wakePrepared && state.wakeEnabled) wakeCapture.feed(pcm)
     else if (!state.sleeping) activeMicSink?.(pcm)
@@ -118,24 +248,50 @@ export function mountDuet(ctx) {
     notices.show(text, { upgrade, ...details })
   }
   const draw = state => {
-    if (state.mode !== 'online') { wakeCapture.stop(); activeMicSink = null }
+    if (state.mode !== 'online' && state.mode !== 'cua') { wakeCapture.stop(); activeMicSink = null }
+    if (state.mode !== 'online') wakeCapture.stop()
+    if (state.mode !== 'cua') { cuaHud?.hide(); cuaBubbleCmd = ''; cuaBubbleThinking = ''; cuaBubbleStep = ''; cuaActiveSessionId = null; clearCuaSpeech(); avatar?.setCuaText?.('') }
+    cuaApproval?.refresh()
     if (state.mode === 'off') { audio.stop(); releaseOwner() }
     if (pollGeneration !== state.generation) {
       pollGeneration = state.generation; nextPollAt = 0; pollFailureSince = null; pollFailures = 0
     }
     if (!controls) return
-    for (const [kind, active] of [['mic', state.mode === 'online'], ['speaker', state.mode === 'tts_only']]) {
+    const cuaTtsButton = controls.querySelector('[data-cua-tts]')
+    if (cuaTtsButton) {
+      const cuaActive = state.mode === 'cua'
+      const ttsOn = cuaActive && cuaVoiceBroadcast === true
+      cuaTtsButton.hidden = !cuaActive
+      cuaTtsButton.disabled = !cuaActive
+      cuaTtsButton.style.display = cuaActive ? 'flex' : 'none'
+      cuaTtsButton.setAttribute('aria-pressed', String(ttsOn))
+      cuaTtsButton.setAttribute('aria-label', ttsOn ? '关闭电脑操作声音' : '开启电脑操作声音')
+      cuaTtsButton.title = ttsOn ? '电脑操作声音：已开启（点击关闭）' : '电脑操作声音：已关闭（点击开启）'
+      cuaTtsButton.style.background = ttsOn ? '#d8f5e5' : 'transparent'
+      cuaTtsButton.style.color = ttsOn ? '#0f6a46' : 'currentColor'
+      cuaTtsButton.style.opacity = ttsOn ? '1' : '.72'
+      if (cuaTtsButton.dataset.ttsState !== String(ttsOn)) {
+        cuaTtsButton.dataset.ttsState = String(ttsOn)
+        cuaTtsButton.innerHTML = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ttsOn ? '<path d="M19.114 5.636a9 9 0 0 1 0 12.728M16.463 8.288a5.25 5.25 0 0 1 0 7.424M6.75 8.25l4.72-4.72a.75.75 0 0 1 1.28.53v15.88a.75.75 0 0 1-1.28.53l-4.72-4.72H4.51c-.88 0-1.704-.507-1.938-1.354A9.009 9.009 0 0 1 2.25 12c0-.83.112-1.633.322-2.396C2.806 8.756 3.63 8.25 4.51 8.25H6.75Z"/>' : '<path d="M17.25 9.75 19.5 12m0 0 2.25 2.25M19.5 12l2.25-2.25M19.5 12l-2.25 2.25m-10.5-6 4.72-4.72a.75.75 0 0 1 1.28.53v15.88a.75.75 0 0 1-1.28.53l-4.72-4.72H4.51c-.88 0-1.704-.507-1.938-1.354A9.009 9.009 0 0 1 2.25 12c0-.83.112-1.633.322-2.396C2.806 8.756 3.63 8.25 4.51 8.25H6.75Z"/>'}</svg>`
+      }
+    }
+    const modeLabel = { mic: '交互模式', speaker: '播报模式', cua: '电脑操作模式' }
+    for (const [kind, active] of [['mic', state.mode === 'online'], ['speaker', state.mode === 'tts_only'], ['cua', state.mode === 'cua']]) {
       const button = controls.querySelector(`[data-voice=${kind}]`)
+      if (!button) continue
+      const visible = state.mode === 'off' || active
+      button.hidden = !visible
+      button.style.display = visible ? 'flex' : 'none'
       button.setAttribute('aria-pressed', String(active))
-      button.setAttribute('aria-label', `${active ? '关闭' : '打开'}${kind === 'mic' ? '交互模式' : '播报模式'}`)
+      button.setAttribute('aria-label', `${active ? '关闭' : '打开'}${modeLabel[kind]}`)
       button.title = button.getAttribute('aria-label')
       const pending = active && !state.ready
-      button.style.background = active && !pending ? '#dcefff' : 'transparent'
-      button.style.color = active && !pending ? '#185a89' : 'currentColor'
+      button.style.background = active && !pending ? (kind === 'cua' ? '#d8f5e5' : '#dcefff') : 'transparent'
+      button.style.color = active && !pending ? (kind === 'cua' ? '#0f6a46' : '#185a89') : 'currentColor'
       button.dataset.pending = String(pending)
       button.setAttribute('aria-busy', String(pending))
       button.querySelector('[data-connecting-ring]').hidden = !pending
-      if (pending) button.title = `正在开启${kind === 'mic' ? '交互模式' : '播报模式'}`
+      if (pending) button.title = `正在开启${modeLabel[kind]}`
       if (kind === 'mic') {
         const waking = state.sleeping && state.waking
         button.toggleAttribute('data-sleeping', state.sleeping)
@@ -163,10 +319,11 @@ export function mountDuet(ctx) {
     mark.title = state.waking ? '正在唤醒' : state.sleeping ? '交互休眠' : state.ready ? '语音已连接' : '语音未连接'
     connectionHint?.update({ mode: state.mode, ready: state.ready, sleeping: state.sleeping,
       alreadyShown: Boolean(clientTraceId && hintShownConnectionId === clientTraceId),
-      teaching: Boolean(tutorial?.active), guidance:connectionGuidance,
+      teaching: Boolean(tutorial?.active || notices.visible?.()), guidance:connectionGuidance,
       workMode:connectionWorkMode, connectionId:clientTraceId })
   }
-  const connectAttempt = (mode, receive) => {
+  const connectAttempt = (mode, receive, details = {}) => {
+    const cuaDirect = details?.desiredMode === 'cua'
     if (!audioConsent.granted()) throw Error('data_upload_consent_required')
     clientTraceId = crypto.randomUUID(); diagnosticCount = 0
     connectionGuidance = null; reportHintShown = null; connectionWorkMode = null
@@ -190,7 +347,7 @@ export function mountDuet(ctx) {
         try { ws.send(JSON.stringify({type:'client.diagnostic', ...payload})) } catch { /* HTTP fallback remains best effort. */ }
       }
     }
-    let ws, closed = false, release, ready = false, stopComposer, stopBridge, agentMode = false
+    let ws, closed = false, release, ready = false, stopComposer, stopBridge, agentMode = false, cuaSessionOpened = false
     report({event:'browser.connection_start',phase:'opening'})
     const opening = new AbortController()
     let autoSwitchSession=true
@@ -240,7 +397,7 @@ export function mountDuet(ctx) {
         })
     const connection = {
       resultPush,
-      get ordinaryOnlineResults() { return agentMode && mode === 'online' },
+      get ordinaryOnlineResults() { return !cuaDirect && agentMode && mode === 'online' },
       feedbackTicket: null,
       report,
       send,
@@ -257,6 +414,7 @@ export function mountDuet(ctx) {
           delete resultResume.cursor; delete resultResume.epoch
         }
         closed = true
+        if (cuaDirect) { cuaHud?.hide(); cuaBubbleCmd = ''; cuaBubbleThinking = ''; cuaBubbleStep = ''; cuaActiveSessionId = null; clearCuaSpeech(); avatar?.setCuaText?.('') }
         agentTasks?.reset()
         clearTimeout(startupTimer)
         opening.abort()
@@ -288,19 +446,41 @@ export function mountDuet(ctx) {
       if(!identity.ok)throw Error('voice_config_unavailable')
       const configuration = await identity.json()
       currentNickname = configuration.nickname || null
-      const issue = workModeIssue(configuration)
-      if(issue){void workMode.show();throw Error(issue)}
-      agentMode = configuration.work_mode === 'agent'
+      if (!cuaDirect) {
+        const issue = workModeIssue(configuration)
+        if(issue){void workMode.show();throw Error(issue)}
+      } else if (configuration.work_mode_policy === 'direct_only') {
+        throw Error('agent_mode_disabled')
+      }
+      agentMode = cuaDirect || configuration.work_mode === 'agent'
       autoSwitchSession = configuration.agent_options?.auto_switch_session !== false
       if(closed)return
       connectionWorkMode=agentMode?'agent':'direct'
-      if (mode === 'online') await ensureWakeReady(wakePreferences)
+      if (mode === 'online' && !cuaDirect) await ensureWakeReady(wakePreferences)
       if (closed) return
       if (mode === 'online' && !agentMode) stopBridge = startComposerBridge(ctx, connectionTraceId, fetch, localSync,
         (text,id)=>avatar?.inputWritten(text,id))
       const flacSupported = Boolean(await DuetAudio.probeFlacDecodeSupport?.())
       if (closed) return
-      ws = new WebSocket(voiceSocketUrl({ mode, plugin_version: PLUGIN_VERSION, client_os: clientOs, host_kind: hostKind, client_trace_id: connectionTraceId, page_id: pageId }), identityVoiceProtocols())
+      if (cuaDirect) {
+        cuaBubbleCmd = ''
+        cuaBubbleThinking = ''
+        cuaBubbleStep = ''
+        cuaActiveSessionId = null
+        clearCuaSpeech()
+        if (useAvatarCuaBubble()) {
+          cuaHud?.hide()
+          avatar?.setCuaText?.('🖥️ 电脑操作 (CUA)\n正在连接并预热…')
+        } else {
+          cuaHud ??= mountCuaHud({
+            onStop: () => state.connection?.send({ type: 'cua.direct.stop' }),
+            onOpenSession: id => void openLocalSession(ctx, id),
+            onClose: () => void state.setMode('off', { reason: 'user_off' }),
+          })
+          cuaHud.show('正在连接并启动常驻 CUA…')
+        }
+      }
+      ws = new WebSocket(voiceSocketUrl({ mode, ...(cuaDirect ? { cua_direct: '1', ...(cuaVoiceBroadcast ? { cua_tts: '1' } : {}) } : {}), plugin_version: PLUGIN_VERSION, client_os: clientOs, host_kind: hostKind, client_trace_id: connectionTraceId, page_id: pageId }), identityVoiceProtocols())
       ws.binaryType = 'arraybuffer'
       ws.onopen = () => {
         send({
@@ -309,15 +489,16 @@ export function mountDuet(ctx) {
             audio_stop_protocol: AUDIO_STOP_PROTOCOL,
             audio_text_protocol: 'audio_text_delta_v1',
             ...(flacSupported && DuetAudio.FLAC_PROTOCOL ? { audio_output_protocol: DuetAudio.FLAC_PROTOCOL } : {}),
-            ...(mode === 'online' ? { sleep_protocol: 'sleep_standby_v1' } : {}),
+            ...(mode === 'online' && !cuaDirect ? { sleep_protocol: 'sleep_standby_v1' } : {}),
           },
-          ...(mode === 'online' ? { session: { idle_sleep_ms: state.wakeEnabled ? state.idleSleepMs : null } } : {}),
+          ...(mode === 'online' && !cuaDirect ? { session: { idle_sleep_ms: state.wakeEnabled ? state.idleSleepMs : null } } : {}),
         })
         if (mode === 'online' && !agentMode) stopComposer = observeComposer(ctx, composer, send)
       }
       ws.onmessage = async event => {
         if (closed) return
         if (event.data instanceof ArrayBuffer || ArrayBuffer.isView(event.data)) {
+          if (cuaDirect && !cuaVoiceBroadcast) return // Silent CUA Direct mode drops downlink TTS audio.
           try {
             audio.binaryEvent(event.data, sendPlayback, {
               prefix: audioPrefix,
@@ -337,6 +518,43 @@ export function mountDuet(ctx) {
         let message
         try {
           message = JSON.parse(event.data)
+          if(message.type==='duet.local.cua'){
+            if (message.phase === 'speech_clear') {
+              clearCuaSpeech()
+              return
+            }
+            if (typeof message.session_id === 'string' && message.session_id) {
+              cuaActiveSessionId = message.session_id
+              cuaApproval?.refresh()
+            }
+            const bubbleText = formatCuaBubble(message)
+            if (useAvatarCuaBubble()) {
+              cuaHud?.hide()
+              if (bubbleText) avatar?.setCuaText?.(bubbleText)
+            } else {
+              cuaHud ??= mountCuaHud({
+                onStop: () => state.connection?.send({ type: 'cua.direct.stop' }),
+                onOpenSession: id => void openLocalSession(ctx, id),
+                onClose: () => void state.setMode('off', { reason: 'user_off' }),
+              })
+              cuaHud.update(message)
+            }
+            if(!cuaSessionOpened && typeof message.session_id==='string' && message.session_id){
+              cuaSessionOpened=true
+              void openLocalSession(ctx,message.session_id,opening.signal).catch(()=>{})
+            }
+            return
+          }
+          if(message.type==='duet.local.notice'){
+            if(typeof message.text==='string' && message.text.trim()){
+              notice(message.text,{
+                title:typeof message.title==='string'?message.title:undefined,
+                tone:message.level==='error'?'error':message.level==='warning'?'warning':'info',
+                persistent:message.persistent===true,
+              })
+            }
+            return
+          }
           if(message.type==='duet.local.tasks'){
             if(agentMode&&mode==='online')agentEntry.frame(message)
             if(agentMode)try{
@@ -388,7 +606,7 @@ export function mountDuet(ctx) {
                 activeMicSink = send
                 if (wakePrepared && state.wakeEnabled) wakeCapture.active(send, { bufferedAmount: () => ws?.bufferedAmount ?? 0 })
                 await audio.startMic(capturePCM, code => {
-                if (state.mode === 'online') {
+                if (state.mode === 'online' || state.mode === 'cua') {
                   state.connection?.report({event:'browser.capture_failed',code})
                   state.fail(code)
                 }
@@ -407,9 +625,27 @@ export function mountDuet(ctx) {
               user_agent: navigator.userAgent })
             if (!closed) {
               clearTimeout(startupTimer)
-              receive({ type: 'ready', sleepSupported: message.session?.config?.sleep_protocol === 'sleep_standby_v1' })
-              if(agentMode&&mode==='online')agentEntry.connected()
-              try { audio.connectedChime() } catch { /* A notification must not break voice. */ }
+              receive({ type: 'ready', sleepSupported: !cuaDirect && message.session?.config?.sleep_protocol === 'sleep_standby_v1' })
+              if(agentMode&&mode==='online'&&!cuaDirect)agentEntry.connected()
+              if (!cuaDirect) try { audio.connectedChime() } catch { /* A notification must not break voice. */ }
+            }
+          }
+          if (cuaDirect && !cuaVoiceBroadcast) {
+            if (message.type === 'output_audio_buffer.clear') {
+              clearCuaSpeech()
+              send({ type: 'output_audio_buffer.cleared', response_id: message.response_id, generation: message.generation,
+                played_samples: 0, audio_stop_protocol: AUDIO_STOP_PROTOCOL, selected_stop_sample: null, stop_reason: 'immediate_fallback' })
+              return
+            }
+            if (message.type === 'response.output_audio.delta' || message.type === 'response.output_audio.done') {
+              return
+            }
+            if (message.type === 'response.output_text.delta' || message.type === 'response.output_text.done') {
+              ingestCuaSpeech(message)
+              if (message.type === 'response.output_text.delta' && typeof message.delta === 'string' && message.delta.trim()) {
+                receive({type:'assistant.activity'})
+              }
+              return
             }
           }
           if (message.type === 'response.output_text.delta' && typeof message.delta === 'string' && message.delta.trim()) {
@@ -418,6 +654,10 @@ export function mountDuet(ctx) {
           const audioMessage = typeof message.response_id === 'string'
             ? {...message,response_id:audioPrefix + message.response_id} : message
           if (audio.event(audioMessage, sendPlayback, visible => {
+            if (cuaDirect && !useAvatarCuaBubble() && (visible?.type === 'response.output_text.delta' || visible?.type === 'response.output_text.done')) {
+              const spoken = audio.avatarSample?.()?.text || ''
+              if (spoken) cuaHud?.updateSpeech?.(spoken)
+            }
             avatar?.event(visible); teaching?.observe(visible); receive(visible)
           })) return
           avatar?.event(message)
@@ -461,8 +701,8 @@ export function mountDuet(ctx) {
     } else queueMicrotask(() => receive({ type: 'error', code: 'voice_lock_unavailable' }))
     return connection
   }
-  const connect = (mode, receive) => {
-    try { return connectAttempt(mode,receive) }
+  const connect = (mode, receive, details) => {
+    try { return connectAttempt(mode,receive,details) }
     catch(error) {
       if(audioConsent.granted())try { diagnostic({event:'browser.open_failed',mode,
         ...diagnosticFailure(error,'opening')}) } catch { /* Preserve the original startup failure. */ }
@@ -515,7 +755,9 @@ export function mountDuet(ctx) {
     } catch (error) {
       if (disposed || revision !== wakeRevision) return false
       wakePrepared = false
-      if (error?.message !== 'wake_model_not_downloaded') {
+      if (error?.message === 'wake_worker_http_error' && error?.wakeDetails?.status === 404) {
+        notice('唤醒组件未找到（可能刚更新插件），请重启 DSH 后重试；当前交互模式仍可正常使用。')
+      } else if (error?.message !== 'wake_model_not_downloaded') {
         notice('唤醒模型加载失败，交互模式仍可正常使用。请在设置中重试。')
       }
       reportWakeEvent({ event: 'browser.wake_failed', ...(error?.wakeDetails || {}), code: wakeFailureCode(error), ...(error?.name ? { name: error.name } : {}) })
@@ -535,6 +777,9 @@ export function mountDuet(ctx) {
     await ensureWakeReady(preferences)
   }
   const stopWakePreferences = subscribeWakePreferences(preferences => void configureWake(preferences))
+  const stopCuaPreferences = subscribeCuaPreferences(preferences => {
+    applyCuaVoiceBroadcast(preferences.voiceBroadcast === true)
+  })
   const nicknameChannel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('dsh-duet.nickname.v1') : null
   if (nicknameChannel) {
     nicknameChannel.onmessage = event => {
@@ -578,7 +823,11 @@ export function mountDuet(ctx) {
     avatarButton.onclick=()=>avatar?.toggle()
     controls.append(avatarButton)
     // Heroicons 24/outline (MIT); all controls share the same optical box/stroke.
-    for (const [kind, path] of [['mic', '<path d="M7.5 3.75 3 8.25m0 0 4.5 4.5M3 8.25h18m-4.5 3L21 15.75m0 0-4.5 4.5M21 15.75H3"/>'], ['speaker', '<path d="M19.114 5.636a9 9 0 0 1 0 12.728M16.463 8.288a5.25 5.25 0 0 1 0 7.424M6.75 8.25l4.72-4.72a.75.75 0 0 1 1.28.53v15.88a.75.75 0 0 1-1.28.53l-4.72-4.72H4.51c-.88 0-1.704-.507-1.938-1.354A9.009 9.009 0 0 1 2.25 12c0-.83.112-1.633.322-2.396C2.806 8.756 3.63 8.25 4.51 8.25H6.75Z"/>']]) {
+    for (const [kind, path] of [
+      ['mic', '<path d="M7.5 3.75 3 8.25m0 0 4.5 4.5M3 8.25h18m-4.5 3L21 15.75m0 0-4.5 4.5M21 15.75H3"/>'],
+      ['speaker', '<path d="M19.114 5.636a9 9 0 0 1 0 12.728M16.463 8.288a5.25 5.25 0 0 1 0 7.424M6.75 8.25l4.72-4.72a.75.75 0 0 1 1.28.53v15.88a.75.75 0 0 1-1.28.53l-4.72-4.72H4.51c-.88 0-1.704-.507-1.938-1.354A9.009 9.009 0 0 1 2.25 12c0-.83.112-1.633.322-2.396C2.806 8.756 3.63 8.25 4.51 8.25H6.75Z"/>'],
+      ['cua', '<path d="M9 17.25v1.007a3 3 0 0 1-.879 2.122L7.5 21h9l-.621-.621A3 3 0 0 1 15 18.257V17.25m6-12V15a2.25 2.25 0 0 1-2.25 2.25H5.25A2.25 2.25 0 0 1 3 15V5.25m18 0A2.25 2.25 0 0 0 18.75 3H5.25A2.25 2.25 0 0 0 3 5.25m18 0V12a2.25 2.25 0 0 1-2.25 2.25H5.25A2.25 2.25 0 0 1 3 12V5.25"/>'],
+    ]) {
       const button = document.createElement('button')
       button.type = 'button'
       button.dataset.voice = kind
@@ -600,7 +849,7 @@ export function mountDuet(ctx) {
       }
       const changeMode = origin => {
         if (tutorial?.active) { notice('请先结束教学，再切换模式。'); return }
-        const requestedMode = kind === 'mic' ? 'online' : 'tts_only'
+        const requestedMode = kind === 'mic' ? 'online' : kind === 'cua' ? 'cua' : 'tts_only'
         const checkWorkspace = () => {
           if (state.mode === requestedMode) return true // Closing is always allowed.
           return true
@@ -610,17 +859,31 @@ export function mountDuet(ctx) {
           if (disposed || tutorial?.active) return
           if (!checkWorkspace()) return
           // Unlock playback inside user activation, before any network await.
-          const enabling = kind === 'mic' ? state.mode !== 'online' : state.mode !== 'tts_only'
+          const enabling = state.mode !== requestedMode
           if (enabling) { unlockPanel?.remove();unlockPanel=null;void audio.prepare().catch(() => state.fail('audio_permission_denied')) }
-          const ticket = !enabling && state.ready ? state.connection?.feedbackTicket : null
+          const ticket = !enabling && state.ready && kind !== 'cua' ? state.connection?.feedbackTicket : null
           // Capture the ended connection, never consult the next session after await.
           void (async()=>{
-            await (kind === 'mic' ? state.toggleMic() : state.toggleSpeaker())
+            if (enabling && kind === 'cua') {
+              if (cuaPreflightRunning) return
+              cuaPreflightRunning = true
+              let pre
+              try { pre = await runCuaPreflight({ origin }) }
+              finally { cuaPreflightRunning = false }
+              if (disposed || !pre?.ok) {
+                if (pre?.error === 'cua_readiness_unavailable') notice('暂时无法检查电脑操作环境，请稍后重试。')
+                return
+              }
+              cuaVoiceBroadcast = pre.voiceBroadcast === true
+              draw(state)
+              void audio.prepare().catch(() => {})
+            }
+            await (kind === 'mic' ? state.toggleMic() : kind === 'cua' ? state.toggleCua() : state.toggleSpeaker())
             if(ticket && !disposed){ratingPanel?.dispose();ratingPanel=mountRating(controls,ticket,{origin})}
           })()
         }
         audioConsent.cancel()
-        const mode = kind === 'mic' ? 'online' : 'tts_only'
+        const mode = requestedMode
         if (state.mode !== mode) {
           // Unlock within the click, before configuration fetch loses user activation.
           void audio.prepare().catch(()=>{})
@@ -630,9 +893,20 @@ export function mountDuet(ctx) {
         else activate()
       }
       button.onclick=()=>changeMode('page')
-      modeActions.set(kind==='mic'?'online':'tts_only',changeMode)
+      modeActions.set(kind==='mic'?'online':kind==='cua'?'cua':'tts_only',changeMode)
       controls.append(button)
     }
+    const cuaTtsButton = document.createElement('button')
+    cuaTtsButton.type = 'button'
+    cuaTtsButton.dataset.cuaTts = ''
+    cuaTtsButton.hidden = true
+    cuaTtsButton.disabled = true
+    cuaTtsButton.style.cssText = 'position:relative;border:0;border-radius:6px;background:transparent;cursor:pointer;padding:5px;display:none'
+    cuaTtsButton.onclick = () => {
+      if (state.mode !== 'cua') return
+      applyCuaVoiceBroadcast(!cuaVoiceBroadcast)
+    }
+    controls.append(cuaTtsButton)
     const settings = document.createElement('a')
     settings.href = '/duet/'
     settings.target = '_blank'
@@ -659,14 +933,14 @@ export function mountDuet(ctx) {
     syncWakeDot()
   }
   mount()
-  avatar = mountAvatar({controls:()=>controls, audio, state:()=>state, notice, requestWake, onStateChange:value=>state.connection?.report({event:'browser.avatar_state',avatar_state:value}), onSurfaceAction:surfaces.action, onMenuAction:value=>avatarTasks?.action(value), focusedSession:()=>focusedSession(ctx), requestMode:mode=>{
-    if (!['online','tts_only'].includes(mode)) return
+  avatar = mountAvatar({controls:()=>controls, audio, state:()=>state, notice, requestWake, getCuaTts:()=>state.mode==='cua'&&cuaVoiceBroadcast===true, requestCuaTts:enabled=>{if(state.mode==='cua')applyCuaVoiceBroadcast(enabled)}, onStateChange:value=>state.connection?.report({event:'browser.avatar_state',avatar_state:value}), onSurfaceAction:surfaces.action, onMenuAction:value=>avatarTasks?.action(value), focusedSession:()=>focusedSession(ctx), requestMode:mode=>{
+    if (!['online','tts_only','cua'].includes(mode)) return
     // Native IPC cannot grant browser user activation. First-use consent and
     // audio permission remain in the owning DSH page, never bypassed by a pet.
     if (state.mode !== mode && audio.context?.state !== 'running') {
       unlockPanel?.remove()
       unlockPanel=audioUnlockPanel({
-        onEnable:()=>{unlockPanel?.remove();unlockPanel=null;controls?.querySelector(`[data-voice=${mode==='online'?'mic':'speaker'}]`)?.click()},
+        onEnable:()=>{unlockPanel?.remove();unlockPanel=null;controls?.querySelector(`[data-voice=${mode==='online'?'mic':mode==='cua'?'cua':'speaker'}]`)?.click()},
         onCancel:()=>{unlockPanel?.remove();unlockPanel=null},
       })
       document.body.append(unlockPanel);surfaces.sync();return
@@ -775,13 +1049,30 @@ export function mountDuet(ctx) {
   }
   void workMode.ready({passive:true}).catch(()=>{})
   avatarTasks=mountAvatarTasks({ctx,sync:localSync,avatar:()=>avatar,tutorial:()=>tutorial,settings:()=>openSettings('',{embedded:true})})
+  cuaApproval=mountCuaApprovalWatcher(ctx,{
+    isDuetActive:()=>state.mode==='cua'||state.mode==='online',
+    activeCuaSessionId:()=>cuaActiveSessionId,
+    onSync:()=>surfaces.sync(),
+    onPendingChange:pending=>{
+      cuaPendingApproval=pending
+      if (state.mode==='cua') {
+        if (pending) {
+          if (useAvatarCuaBubble()) avatar?.setCuaText?.(pending.bubble)
+          else cuaHud?.update({ phase: 'approval', text: pending.heading })
+        } else if (cuaBubbleStep || cuaBubbleThinking) {
+          const restored = formatCuaBubble(cuaBubbleStep ? { phase: 'tool', detail: cuaBubbleStep } : { phase: 'thinking', text: cuaBubbleThinking })
+          if (useAvatarCuaBubble() && restored) avatar?.setCuaText?.(restored)
+        }
+      }
+    },
+  })
   wakePromo=mountWakePromo({anchor:()=>controls,onOpenSettings:()=>{syncWakeDot();openSettings('#wake-settings',{embedded:avatar?.presentation?.()?.native===true})},onDismiss:syncWakeDot})
   if(!disposed&&controls&&!tutorial?.active&&shouldShowWakePromo(wakePreferences)){wakePromo.show();surfaces.sync()}
   const teachingObserver = new MutationObserver(mountTeaching)
   teachingObserver.observe(document.body, { subtree: true, childList: true })
   return () => {
     disposed = true
-    wakeRevision++; stopWakePreferences(); nicknameChannel?.close(); wakeCapture.dispose(); releaseOwner()
+    wakeRevision++; stopWakePreferences(); stopCuaPreferences(); nicknameChannel?.close(); wakeCapture.dispose(); releaseOwner()
     wakePromo?.dispose()
     agentTasks?.reset()
     workMode.dispose()
@@ -807,6 +1098,9 @@ export function mountDuet(ctx) {
     clearInterval(timer); clearInterval(progress)
     stopControlsLayout?.()
     stopSettings?.()
+    cuaHud?.dispose()
+    cuaApproval?.dispose()
+    clearCuaSpeech()
     document.removeEventListener('visibilitychange', visibility)
     window.removeEventListener('error', pageError)
     window.removeEventListener('unhandledrejection', pageError)

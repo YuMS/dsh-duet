@@ -85,6 +85,10 @@ test('avatar defaults to local presentation; preferences and gestures are bounde
   assert.equal(avatarFrame({mode:'online',rms:0,sleeping:true}).sleeping,true)
   assert.equal(avatarFrame({mode:'online',rms:0,sleeping:'true'}).sleeping,false)
   assert.equal(avatarFrame({mode:'tts_only',rms:0,sleeping:true}).sleeping,false)
+  assert.equal(avatarFrame({mode:'cua',ready:true,rms:0,sleeping:true,text:'好的，马上打开',cua_text:'你：最大化\n✓ 已最大化'}).mode,'cua')
+  assert.equal(avatarFrame({mode:'cua',ready:true,rms:0,sleeping:true,text:'好的，马上打开',cua_text:'你：最大化\n✓ 已最大化'}).cua_text,'你：最大化\n✓ 已最大化')
+  assert.equal(avatarFrame({mode:'cua',ready:true,rms:0,sleeping:true,text:'好的，马上打开',cua_text:'x'.repeat(500)}).cua_text.length,240)
+  assert.equal(avatarFrame({mode:'cua',ready:true,rms:0,sleeping:true,text:'你：最大化\n✓ 已最大化'}).sleeping,false)
   assert.equal(avatarFrame({mode:'off',rms:0,sleeping:true}).sleeping,false)
 })
 test('asset and executable paths are an explicit allowlist',()=>{

@@ -30,7 +30,7 @@ export function mountControlsLayout(controls) {
   actions.id = 'dsh-duet-actions'
   actions.setAttribute('role', 'group')
   actions.setAttribute('aria-label', 'duet 语音控制')
-  for (const node of [...controls.children]) if (node.matches('[data-voice],[data-duet-avatar-toggle],a')) actions.append(node)
+  for (const node of [...controls.children]) if (node.matches('[data-voice],[data-cua-tts],[data-duet-avatar-toggle],a')) actions.append(node)
   controls.append(actions)
   let compact = false, opened = false, timer, disposed = false, pinned = false, suppressFocus = false
   const listeners = []
@@ -69,7 +69,7 @@ export function mountControlsLayout(controls) {
     }, 220)
   }
   const update = () => {
-    const expandedWidth=controls.querySelector('[data-duet-avatar-toggle]')?220:160
+    const expandedWidth=160+(controls.querySelector('[data-duet-avatar-toggle]')?60:0)+(controls.querySelector('[data-voice=cua]')?34:0)
     // A content-sized slot shrinks with our launcher. Measure with its normal
     // minimum footprint, otherwise d. itself prevents recovery on expansion.
     // Restore both styles synchronously, before painting or moving focus.
@@ -109,7 +109,7 @@ export function mountControlsLayout(controls) {
     }
   }
   const style = document.createElement('style')
-  style.textContent = '[data-duet-compact-host="true"]{flex-direction:column!important;align-items:center!important;max-width:100%} #dsh-duet-actions:popover-open{display:flex} #dsh-duet-entry[role=button]:focus-visible{outline:2px solid #80c2ff;outline-offset:2px;border-radius:6px}'
+  style.textContent = '[data-duet-compact-host="true"]{flex-direction:column!important;align-items:center!important;max-width:100%} #dsh-duet-controls [hidden]{display:none!important} #dsh-duet-actions:popover-open{display:flex} #dsh-duet-entry[role=button]:focus-visible{outline:2px solid #80c2ff;outline-offset:2px;border-radius:6px}'
   controls.append(style)
   listen(entry, 'pointerenter', open); listen(entry, 'pointerleave', later)
   listen(actions, 'pointerenter', () => clearTimeout(timer)); listen(actions, 'pointerleave', later)

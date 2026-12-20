@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { DuetState, IDLE_RELEASE_MS } from '../../src/shared/state.mjs'
+import { diagnosticFailure } from '../../src/shared/diagnostics.mjs'
 import { DuetAudio } from '../../src/client/audio.mjs'
 
 test('connection chime has two short voices and stops with the connection', () => {
@@ -21,13 +22,13 @@ import { compatibleVersion, externalWithState } from '../../src/host/proxy.mjs'
 const flush = () => new Promise(resolve => setImmediate(resolve))
 function fixture() {
   let now = 0
-  const connections = [], notices = []
-  const state = new DuetState({ now: () => now, notice: text => notices.push(text), connect(mode, receive) {
+  const connections = [], notices = [], noticeCalls = []
+  const state = new DuetState({ now: () => now, notice: (text, options) => { notices.push(text); noticeCalls.push({ text, options }) }, connect(mode, receive) {
     const c = { mode, receive, closed: false, messages: [], states: [], playing: () => false, async close() { this.closed = true }, send(x) { this.messages.push(x) }, sendState(x) { this.states.push(x) } }
     connections.push(c)
     return c
   } })
-  return { state, connections, notices, advance(ms) { now += ms; state.tick() } }
+  return { state, connections, notices, noticeCalls, advance(ms) { now += ms; state.tick() } }
 }
 
 test('ordinary results in agent online mode advance on ingress, independently of playback',async()=>{
@@ -178,7 +179,9 @@ test('server compatibility is a configured semver range, missing and future vers
   assert.equal(compatibleVersion('0.3.99'), true)
   assert.equal(compatibleVersion('0.4.0'), true)
   assert.equal(compatibleVersion('0.4.99'), true)
-  assert.equal(compatibleVersion('0.5.0'), false)
+  assert.equal(compatibleVersion('0.5.0'), true)
+  assert.equal(compatibleVersion('0.5.99'), true)
+  assert.equal(compatibleVersion('0.6.0'), false)
   assert.equal(compatibleVersion('0.2.0', '0.1.0', '0.2.0'), false)
   assert.equal(compatibleVersion('0.8.3', '0.8.2', '0.9.0'), true)
   const state = { composer_state: { text: '未发送草稿' } }
@@ -200,4 +203,30 @@ test('PCM acknowledgements follow playback time, not received bytes; old audio s
   audio.event({ type: 'output_audio_buffer.clear', response_id: 'r', generation: 1 }, x => sent.push(x))
   audio.event(event, x => sent.push(x))
   assert.equal(audio.nodes.size, 0)
+})
+
+test('agent main session archived failure shows persistent error notice and turns voice off', async () => {
+  const f = fixture()
+  await f.state.toggleMic()
+  f.connections[0].receive({ type: 'error', code: 'agent_main_session_archived' })
+  await flush()
+  assert.equal(f.state.mode, 'off')
+  assert.equal(f.connections[0].closed, true)
+  assert.equal(f.noticeCalls.length, 1)
+  assert.match(f.noticeCalls[0].text, /不要归档主会话/)
+  assert.equal(f.noticeCalls[0].options?.tone, 'error')
+  assert.equal(f.noticeCalls[0].options?.persistent, true)
+  assert.match(f.noticeCalls[0].options?.title || '', /主会话已被归档/)
+
+  await f.state.toggleMic()
+  f.connections[1].receive({ type: 'error', code: 'agent_main_session_missing' })
+  await flush()
+  assert.equal(f.state.mode, 'off')
+  assert.match(f.noticeCalls[1].text, /主会话不可用/)
+
+  assert.equal(diagnosticFailure('Lock file is already being held', 'agent_prepare').code, 'agent_state_locked')
+  assert.equal(diagnosticFailure('cannot pin session: the session is archived', 'agent_prepare').code, 'agent_main_session_archived')
+  assert.equal(diagnosticFailure('SQLITE_BUSY: database is locked', 'agent_prepare').code, 'agent_sqlite_busy')
+  assert.equal(diagnosticFailure('ENOENT: no such file or directory', 'agent_prepare').code, 'agent_path_not_found')
+  assert.equal(diagnosticFailure('EPERM: operation not permitted', 'agent_prepare').code, 'agent_permission_denied')
 })

@@ -36,6 +36,10 @@ const modules = {
   wake_engine: 'client/wake-engine', wake_capture: 'client/wake-capture',
   wake_settings: 'client/wake-settings', wake_promo: 'client/wake-promo', wake_preferences: 'shared/wake-preferences',
   wake_phonemes: 'shared/wake-phonemes',
+  cua_hud: 'client/cua-hud',
+  cua_preferences: 'shared/cua-preferences',
+  cua_preflight: 'client/cua-preflight',
+  cua_approval: 'client/cua-approval',
 }
 const aliases = {
   state: 'DuetState as VoiceState', audio: 'DuetAudio as VoiceAudio',

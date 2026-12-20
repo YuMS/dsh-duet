@@ -56,7 +56,9 @@ export class DuetSettings {
     const work = {work_mode, work_mode_choice_version:data.work_mode_choice_version===WORK_MODE_VERSION?WORK_MODE_VERSION:0,
       agent_permission_version:data.agent_permission_version===WORK_MODE_VERSION?WORK_MODE_VERSION:0,
       agent_options:agentOptions(data.agent_options)}
-    if (data.backend_url === undefined && data.nickname != null) return {nickname:normalizeNickname(data.nickname), ...work}
+    if (data.backend_url === undefined && (data.nickname != null || data.agent_options !== undefined)) {
+      return { ...(data.nickname != null ? { nickname: normalizeNickname(data.nickname) } : {}), ...work }
+    }
     const backend_url = validateBackendURL(data.backend_url, data.insecure_origin)
     const url = new URL(backend_url)
     const insecure_origin = url.protocol === 'ws:' && url.origin === data.insecure_origin ? url.origin : null
@@ -128,6 +130,19 @@ export class DuetSettings {
 
   async renameNickname(nickname, revision = this.revision) {
     return this.persist({...this.saved, nickname:normalizeNickname(nickname)}, revision)
+  }
+
+  async updateExecutorModel(model, revision = this.revision) {
+    const current = this.public()
+    const next = this.validate({
+      ...(this.saved || {}),
+      work_mode: this.saved?.work_mode ?? current.work_mode,
+      agent_options: {
+        ...current.agent_options,
+        executor_model: model,
+      },
+    })
+    return this.persist(next, revision)
   }
 }
 

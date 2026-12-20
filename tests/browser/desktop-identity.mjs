@@ -13,7 +13,7 @@ const rows=[];store.insert=async row=>{rows.push(row);return {archive_id:'fixtur
 const feedback=new FeedbackService(store)
 const base={endpoints:{online:'wss://fixture.invalid/ws',tts_only:'wss://fixture.invalid/ws'}}
 const settings=new DuetSettings(base,{path:join(dir,'voice.json')})
-let issued=0,configCalls=0,failed=false,workspaceHeaders,diagnosticHeaders,wakeDownloadHeaders,wakeCancelHeaders
+let issued=0,configCalls=0,failed=false,workspaceHeaders,diagnosticHeaders,wakeDownloadHeaders,wakeCancelHeaders,cuaApplyHeaders,cuaOsSettingsHeaders
 const errors=[]
 const browser=await chromium.launch({headless:true})
 try{
@@ -73,6 +73,17 @@ try{
       else wakeCancelHeaders=headers
       return route.fulfill({status:path.endsWith('/download')?202:200,json:{ok:true}})
     }
+    if(path==='/duplex-control/api/voice/cua-apply-model'||path==='/duplex-control/api/voice/cua-open-os-settings'){
+      const headers={...req.headers()};delete headers.origin;delete headers.cookie
+      assert.equal(req.method(),'POST')
+      assert.equal(headers['x-duet-identity-transport'],'local-v1')
+      assert.ok(headers['x-duet-identity'])
+      const verified=Boolean(feedback.user({headers}))
+      assert.ok(settingsWriteAllowed({headers},{verifiedLocalIdentity:verified}))
+      if(path.endsWith('/cua-apply-model'))cuaApplyHeaders=headers
+      else cuaOsSettingsHeaders=headers
+      return route.fulfill({status:200,json:{ok:true}})
+    }
     if(path==='/duplex-control/api/feedback'){
       const result=await feedback.submit({headers:req.headers()},req.postDataJSON())
       return route.fulfill({status:201,json:result})
@@ -89,6 +100,8 @@ try{
       window.rename=async nickname=>(await identityFetch('/duplex-control/api/duet/nickname',{method:'POST',headers:{'Content-Type':'application/json','X-Duplex-Settings':'1'},body:JSON.stringify({nickname,revision:0})})).json();
       window.wakeDownload=async()=>(await identityFetch('/duplex-control/api/wake/model/download',{method:'POST',headers:{'Content-Type':'application/json','X-Duplex-Settings':'1'},body:'{}'})).status;
       window.wakeCancel=async()=>(await identityFetch('/duplex-control/api/wake/model/cancel',{method:'POST',headers:{'Content-Type':'application/json','X-Duplex-Settings':'1'},body:'{}'})).status;
+      window.cuaApply=async()=>(await identityFetch('/duplex-control/api/voice/cua-apply-model',{method:'POST',headers:{'Content-Type':'application/json','X-Duplex-Settings':'1'},body:'{}'})).status;
+      window.cuaOpenOs=async()=>(await identityFetch('/duplex-control/api/voice/cua-open-os-settings',{method:'POST',headers:{'Content-Type':'application/json','X-Duplex-Settings':'1'},body:JSON.stringify({permission:'accessibility'})})).status;
       window.show=ticket=>mountRating(document.querySelector('#anchor'),ticket);
       await load();window.ready=true;
       </script>`})
@@ -118,6 +131,10 @@ try{
   assert.equal(wakeDownloadHeaders['x-duet-identity'],token,'Desktop wake download POST must carry the signed identity')
   assert.equal(await page.frames()[1].evaluate(()=>wakeCancel()),200)
   assert.equal(wakeCancelHeaders['x-duet-identity'],token,'Desktop wake cancel POST must carry the signed identity')
+  assert.equal(await page.frames()[1].evaluate(()=>cuaApply()),200)
+  assert.equal(cuaApplyHeaders['x-duet-identity'],token,'Desktop CUA apply model POST must carry the signed identity')
+  assert.equal(await page.frames()[1].evaluate(()=>cuaOpenOs()),200)
+  assert.equal(cuaOsSettingsHeaders['x-duet-identity'],token,'Desktop CUA OS settings POST must carry the signed identity')
   assert.equal(issued,1,'Creating a workspace must not replace the identity')
   const ticket=feedback.open({headers:{'sec-websocket-protocol':protocols.join(',')}},'fixture-session','online')
   assert.ok(ticket);feedback.close(ticket)

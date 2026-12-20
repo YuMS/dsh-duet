@@ -268,3 +268,52 @@ test('reports delivery failures without closing the connection, leaking details 
   assert.equal(f.sent.at(-1).status,503)
   f.connection.close()
 })
+
+test('local agent alerts flush on offer, stream live, never leak upstream, and trigger request-time archive check',async()=>{
+  const f=fixture(),ui=[],up=[]
+  let alertListener=null,alertClosed=0,archived=false
+  const healthCalls=[]
+  f.source.consumePendingAlerts=()=>[{
+    code:'main_session_archived_recovered',
+    level:'warning',
+    title:'请不要归档 dsh-duet 主会话',
+    text:'检测到主会话已被归档，已自动恢复。',
+    persistent:true,
+  }]
+  f.source.subscribeAlerts=fn=>{alertListener=fn;return()=>{alertListener=null;alertClosed++}}
+  f.source.isMainArchived=()=>archived
+  f.source.checkHealth=async phase=>{healthCalls.push(phase);return {status:'ok'}}
+  const c=new AgentConnection(f.service,e=>up.push(e),e=>ui.push(e))
+  await c.prepare('workspace')
+  assert.equal(ui.length,0,'connect-time alerts wait for offer() before presenting')
+  c.offer(offer)
+  assert.equal(ui.length,1)
+  assert.equal(ui[0].type,'duet.local.notice')
+  assert.equal(ui[0].code,'main_session_archived_recovered')
+  assert.equal(ui[0].level,'warning')
+  assert.equal(ui[0].title,'请不要归档 dsh-duet 主会话')
+  assert.equal(ui[0].persistent,true)
+  assert.ok(!JSON.stringify(up).includes('主会话'))
+
+  alertListener({
+    code:'orchestrator_turn_error',
+    level:'error',
+    title:'后台任务执行失败',
+    text:'账户余额不足',
+    persistent:true,
+    error_code:'ACCOUNT_QUOTA',
+  })
+  assert.equal(ui.length,2)
+  assert.equal(ui[1].type,'duet.local.notice')
+  assert.equal(ui[1].level,'error')
+  assert.equal(ui[1].error_code,'ACCOUNT_QUOTA')
+  assert.ok(!JSON.stringify(up).includes('账户余额不足'))
+
+  archived=true
+  c.handle({type:'duet.agent.request',protocol:AGENT_PROTOCOL,request_id:'req-arch',message:{text:'查看进度'}})
+  assert.deepEqual(healthCalls,['request'])
+
+  c.close()
+  assert.equal(alertClosed,1)
+  assert.equal(alertListener,null)
+})

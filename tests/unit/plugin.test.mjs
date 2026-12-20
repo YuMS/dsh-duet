@@ -138,14 +138,14 @@ test('work-options reads DSH 0.3 modelController.catalog when sessionController.
   assert.deepEqual(res.body.models,{default:catalog.default,groups:catalog.groups})
 })
 
-function makeHarness({ forkError, modernWorkspaces = false, rows=[{ id: 'ws-selected', path: '/work/selected' }],options = {}, authRejection, sessionId = 's1', cancel, agentService, modelController, legacyModelCatalog = true } = {}) {
+function makeHarness({ forkError, modernWorkspaces = false, rows=[{ id: 'ws-selected', path: '/work/selected' }],options = {}, authRejection, sessionId = 's1', cancel, agentService, modelController, services = {}, legacyModelCatalog = true } = {}) {
   let handler
   const prompted = []
   const creations = [], workspacePaths = []
   const sessionItems = [{ sessionId, running: false, projections: { values: { title: '测试' } } }]
   const listeners = new Map()
   const ctx = {
-    get:name=>name==='duetAgent'?agentService:name==='modelController'?modelController:undefined,
+    get:name=>Object.hasOwn(services,name)?services[name]:name==='duetAgent'?agentService:name==='modelController'?modelController:undefined,
     connection: { requestRejection: () => authRejection },
     sessionController: {
       ...(legacyModelCatalog ? { modelCatalog:async()=>({default:{provider:'fixture',model:'model'},groups:[{id:'fixture',name:'Fixture',models:[{id:'model',name:'Model'}]}],failures:[{secret:'not public'}]}) } : {}),
@@ -485,6 +485,7 @@ test('bound composer requests cannot be listed, claimed or completed by another 
   }})
   assert.equal((await pending).status,202)
   assert.equal(prompted.length,1)
+  assert.equal(prompted[0].mode,'steer')
   assert.equal(prompted[0].content[0].text,'正确页面的草稿')
 })
 
@@ -763,4 +764,166 @@ test('config exposes a signed credential only on explicit transport negotiation 
   assert.equal((await denied.request('GET','/duplex-control/api/voice/config',undefined,headers)).status,401)
   assert.equal((await denied.request('POST','/duplex-control/api/feedback',{},writeHeaders)).status,401)
   assert.equal((await denied.request('PUT','/duplex-control/api/voice/config',input,writeHeaders)).status,401)
+})
+
+test('cua-readiness reports DSH version, CUA plugin, OS permission blockers and applies server-recommended model', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'duet-cua-readiness-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const headers = { host: 'localhost:3080', origin: 'http://localhost:3080', 'x-duplex-settings': '1', 'content-type': 'application/json' }
+  const openedPermissions = []
+  const catalog = {
+    default: { provider: 'deepseek-account', model: 'deepseek-reasoner', reasoningEffort: 'high' },
+    groups: [{
+      id: 'deepseek-account',
+      name: 'DeepSeek',
+      models: [
+        { id: 'deepseek-reasoner', name: 'DeepSeek-V4.1', reasoning: { efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }] } },
+        { id: 'deepseek-flash', name: 'DeepSeek-V4.1-Flash', reasoning: { efforts: [{ id: 'off', name: 'Off' }, { id: 'low', name: 'Low' }, { id: 'high', name: 'High' }] } },
+      ],
+    }],
+  }
+  const policyFetch = async url => String(url).endsWith('/api/work-mode-policy')
+    ? Response.json({
+        work_mode_policy: 'recommend_agent',
+        recommended_cua_model: { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low', label: 'DeepSeek-V4.1-Flash Low' },
+        min_cua_dsh_version: '0.3.0-rc.2',
+      })
+    : new Response(null, { status: 404 })
+
+  // 1. Old DSH version + CUA disabled => both blockers reported.
+  const blocked = makeHarness({
+    options: { settingsPath: join(dir, 'blocked.json'), dshVersion: '0.2.9', endpointDiscoveryOptions: { cachePath: null, fetchImpl: policyFetch } },
+    modelController: { catalog: async () => catalog },
+    services: { cuaEnabled: false },
+  })
+  const r1 = await blocked.request('GET', '/duplex-control/api/voice/cua-readiness')
+  assert.equal(r1.status, 200)
+  assert.equal(r1.body.ok, false)
+  assert.equal(r1.body.dsh_version_ok, false)
+  assert.deepEqual(r1.body.blockers.map(b => b.code), ['dsh_version_too_old', 'cua_plugin_disabled'])
+
+  // 2. macOS missing accessibility => blocker with open_os_settings action, callable via endpoint.
+  const macMissing = makeHarness({
+    options: { settingsPath: join(dir, 'mac.json'), dshVersion: '0.3.0-rc.3', endpointDiscoveryOptions: { cachePath: null, fetchImpl: policyFetch } },
+    modelController: { catalog: async () => catalog },
+    services: {
+      cuaEnabled: true,
+      computerUse: { providerName: 'dsh-cua' },
+      cuaAccess: {
+        systemStatus: async () => ({ platform: 'darwin', accessibility: false, screenRecording: true }),
+        requestPermission: async perm => { openedPermissions.push(perm) },
+      },
+    },
+  })
+  const r2 = await macMissing.request('GET', '/duplex-control/api/voice/cua-readiness')
+  assert.equal(r2.body.ok, false)
+  assert.equal(r2.body.blockers[0].code, 'cua_macos_accessibility')
+  assert.equal(r2.body.blockers[0].action.permission, 'accessibility')
+  const openRes = await macMissing.request('POST', '/duplex-control/api/voice/cua-open-os-settings', { permission: 'accessibility' }, headers)
+  assert.equal(openRes.status, 200)
+  assert.deepEqual(openedPermissions, ['accessibility'])
+
+  // 3. Ready Windows host on non-recommended model => recommends DeepSeek-V4.1-Flash Low, 1-click switch persists it!
+  const ready = makeHarness({
+    options: { settingsPath: join(dir, 'ready.json'), dshVersion: '0.3.0-rc.3', endpointDiscoveryOptions: { cachePath: null, fetchImpl: policyFetch } },
+    modelController: { catalog: async () => catalog },
+    services: {
+      cuaEnabled: true,
+      computerUse: { providerName: 'dsh-cua' },
+      cuaAccess: { systemStatus: async () => ({ platform: 'windows', sessionLocked: false, captureAvailable: true, elevated: false }) },
+    },
+  })
+  const r3 = await ready.request('GET', '/duplex-control/api/voice/cua-readiness')
+  assert.equal(r3.body.ok, true)
+  assert.equal(r3.body.model_matches, false)
+  assert.equal(r3.body.recommended_available, true)
+  assert.equal(r3.body.recommended_model_name, 'DeepSeek-V4.1-Flash')
+  assert.equal(r3.body.recommended_reasoning_effort, 'low')
+  assert.equal(r3.body.recommended_reasoning_effort_label, 'Low')
+  assert.equal(r3.body.recommended_model_label, 'DeepSeek-V4.1-Flash（思考等级：Low）')
+
+  // Cross-origin POST is rejected
+  assert.equal((await ready.request('POST', '/duplex-control/api/voice/cua-apply-model', {}, { ...headers, origin: 'https://evil.invalid' })).status, 403)
+
+  const applied = await ready.request('POST', '/duplex-control/api/voice/cua-apply-model', {}, headers)
+  assert.equal(applied.status, 200)
+  assert.equal(applied.body.ok, true)
+  assert.deepEqual(applied.body.model, { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low' })
+  assert.equal(applied.body.readiness.model_matches, true)
+  const cfg = await ready.request('GET', '/duplex-control/api/voice/config')
+  assert.deepEqual(cfg.body.agent_options.executor_model, { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'low' })
+
+  // 4. API-key provider (deepseek-official) with omitted catalog.default.reasoningEffort falls back to model defaultEffort & provider!
+  const officialCatalog = {
+    default: { provider: 'deepseek-official', model: 'deepseek-flash' },
+    groups: [{
+      id: 'deepseek-official',
+      name: 'DeepSeek API',
+      models: [
+        {
+          id: 'deepseek-flash',
+          name: 'DeepSeek-V4.1-Flash',
+          reasoning: {
+            efforts: [{ id: 'off', name: 'Off' }, { id: 'low', name: 'Low' }, { id: 'high', name: 'High' }, { id: 'max', name: 'Max' }],
+            defaultEffort: 'high',
+          },
+        },
+      ],
+    }],
+  }
+  const officialHost = makeHarness({
+    options: { settingsPath: join(dir, 'official.json'), dshVersion: '0.3.0-rc.4', endpointDiscoveryOptions: { cachePath: null, fetchImpl: policyFetch } },
+    modelController: { catalog: async () => officialCatalog },
+    services: {
+      cuaEnabled: true,
+      computerUse: { providerName: 'dsh-cua' },
+      cuaAccess: { systemStatus: async () => ({ platform: 'darwin', accessibility: true, screenRecording: true }) },
+    },
+  })
+  const r4 = await officialHost.request('GET', '/duplex-control/api/voice/cua-readiness')
+  assert.equal(r4.status, 200)
+  assert.equal(r4.body.ok, true)
+  assert.equal(r4.body.current_model_name, 'DeepSeek-V4.1-Flash')
+  assert.equal(r4.body.current_reasoning_effort, 'high')
+  assert.equal(r4.body.current_reasoning_effort_is_default, true)
+  assert.equal(r4.body.current_reasoning_effort_label, 'High（默认）')
+  assert.equal(r4.body.recommended_available, true)
+  assert.equal(r4.body.recommended_model_name, 'DeepSeek-V4.1-Flash')
+  assert.equal(r4.body.recommended_reasoning_effort, 'low')
+  assert.equal(r4.body.same_model_effort_only, true)
+  assert.equal(r4.body.model_matches, false)
+  assert.deepEqual(r4.body.recommended_resolved_model, { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'low' })
+
+  const appliedOfficial = await officialHost.request('POST', '/duplex-control/api/voice/cua-apply-model', {}, headers)
+  assert.equal(appliedOfficial.status, 200)
+  assert.deepEqual(appliedOfficial.body.model, { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'low' })
+  assert.equal(appliedOfficial.body.readiness.model_matches, true)
+  assert.equal(appliedOfficial.body.readiness.same_model_effort_only, false)
+  assert.equal(appliedOfficial.body.readiness.current_reasoning_effort_is_default, false)
+
+  // 5. If model's catalog defaultEffort is already 'low' with omitted reasoningEffort, it matches immediately!
+  const officialLowDefault = makeHarness({
+    options: { settingsPath: join(dir, 'official-low.json'), dshVersion: '0.3.0-rc.4', endpointDiscoveryOptions: { cachePath: null, fetchImpl: policyFetch } },
+    modelController: {
+      catalog: async () => ({
+        ...officialCatalog,
+        groups: [{
+          ...officialCatalog.groups[0],
+          models: [{
+            ...officialCatalog.groups[0].models[0],
+            reasoning: { ...officialCatalog.groups[0].models[0].reasoning, defaultEffort: 'low' },
+          }],
+        }],
+      }),
+    },
+    services: {
+      cuaEnabled: true,
+      computerUse: { providerName: 'dsh-cua' },
+      cuaAccess: { systemStatus: async () => ({ platform: 'darwin', accessibility: true, screenRecording: true }) },
+    },
+  })
+  const r5 = await officialLowDefault.request('GET', '/duplex-control/api/voice/cua-readiness')
+  assert.equal(r5.body.model_matches, true)
+  assert.equal(r5.body.current_reasoning_effort, 'low')
+  assert.equal(r5.body.current_reasoning_effort_is_default, true)
 })

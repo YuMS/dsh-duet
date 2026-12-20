@@ -1,5 +1,5 @@
 /** Desired voice mode and cloud-authoritative single-connection sleep standby. */
-export const PLUGIN_VERSION = '0.4.2'
+export const PLUGIN_VERSION = '0.5.0'
 export const IDLE_RELEASE_MS = 60_000
 export const INTERACTION_IDLE_MS = 180_000
 export const WAKE_REQUEST_TIMEOUT_MS = 15_000
@@ -75,8 +75,8 @@ export class DuetState {
     this.wakeTimer = null
   }
 
-  /** Single persistent WebSocket: sleep_standby stays on the online transport. */
-  get transportMode() { return this.mode }
+  /** Single persistent WebSocket: sleep_standby and cua direct stay on the online transport. */
+  get transportMode() { return this.mode === 'cua' ? 'online' : this.mode }
 
   clearWakeTimer() {
     if (this.wakeTimer) { clearTimeout(this.wakeTimer); this.wakeTimer = null }
@@ -122,9 +122,10 @@ export class DuetState {
 
   toggleMic() { return this.setMode(this.mode === 'online' ? 'off' : 'online') }
   toggleSpeaker() { return this.setMode(this.mode === 'tts_only' ? 'off' : 'tts_only') }
+  toggleCua() { return this.setMode(this.mode === 'cua' ? 'off' : 'cua') }
 
   async setMode(mode, details = {}) {
-    if (!['off', 'tts_only', 'online'].includes(mode)) throw new Error('invalid_voice_mode')
+    if (!['off', 'tts_only', 'online', 'cua'].includes(mode)) throw new Error('invalid_voice_mode')
     if (mode === this.mode && !this.suspended) return
     const reason = details.reason || (mode === 'off' ? 'user_off' : 'mode_switch')
     this.mode = mode
@@ -137,7 +138,7 @@ export class DuetState {
     this.idleSince = null
     if (mode === 'off') this.pending.clear()
     // Online notifications belong to the negotiated Harness stream (or legacy adapter).
-    if (mode === 'online') this.pending.clear()
+    if (mode === 'online' || mode === 'cua') this.pending.clear()
     await this.replaceConnection({...details, reason, mode_to:mode})
   }
 
@@ -247,7 +248,15 @@ export class DuetState {
       void this.setMode('off', {reason:'error',code})
       return
     }
+    if (code === 'agent_main_session_archived') {
+      this.notice('dsh-duet 主会话已被归档，语音后台任务无法执行。请不要归档主会话，并前往 DSH 侧边栏「已归档会话」手动取消归档后重试。', {
+        title: 'dsh-duet 主会话已被归档', tone: 'error', persistent: true,
+      })
+      void this.setMode('off', { reason: 'error', code }); return
+    }
     const policyNotices = {
+      agent_main_session_missing: 'dsh-duet 主会话不可用，请重新开启语音或重启 DSH 后再试。',
+      agent_state_locked: '工作区代理正在初始化或被另一实例占用，请稍候几秒后重试。',
       work_mode_choice_required:'请先选择输入模式或代理模式。',
       agent_permission_required:'请先在设置中同意代理模式的权限。',
       work_mode_protocol_mismatch:'语音服务与当前工作方式不匹配，请重新连接或在设置中切换工作方式。',

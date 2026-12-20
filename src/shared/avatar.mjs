@@ -121,13 +121,15 @@ export function expressionFor(text, random = Math.random) {
   return ['glance_left', 'glance_right', 'tilt'][Math.min(2, Math.floor(random() * 3))]
 }
 export function avatarFrame(value) {
-  if (!value || !['off', 'online', 'tts_only'].includes(value.mode)) throw Error('invalid_avatar_frame')
+  if (!value || !['off', 'online', 'tts_only', 'cua'].includes(value.mode)) throw Error('invalid_avatar_frame')
   if (!Number.isFinite(value.rms) || value.rms < 0 || value.rms > 1) throw Error('invalid_avatar_frame')
   return { type: 'frame', mode: value.mode, ready: value.ready === true, rms: value.rms, size:avatarSize(value.size),
     sleeping:value.mode === 'online' && value.sleeping === true,
     waking:value.mode === 'online' && value.sleeping === true && value.waking === true,
+    cua_tts:value.mode === 'cua' && value.cua_tts === true,
     viseme: ['A','I','U','E','O'].includes(value.viseme) ? value.viseme : 'A',
     text: typeof value.text === 'string' ? value.text.slice(-240) : '',
+    cua_text: typeof value.cua_text === 'string' ? value.cua_text.slice(-240) : '',
     utterance: typeof value.utterance === 'string' ? value.utterance.slice(0, 100) : '' }
 }
 

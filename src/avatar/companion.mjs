@@ -12,7 +12,7 @@ const $=id=>document.getElementById(id),socket=new WebSocket(config.url,[`duet-a
 let ready=false,failed=false,closed=false,last=Date.now(),model,inputTimer,maskPending=null,maskAgain=false,maskAgainAlpha=false,sizePending=null,appliedSize=null,gpuRecoveryTimer=null
 let desiredSize=avatarSize(config.size)
 let desiredPanel=false, surfaceSide=null,menu,bubbleSize='medium',lastNotice
-let frame={mode:'off',ready:false,rms:0,viseme:'A',text:'',utterance:''},input=null,alphaMask=[],maskVersion=0,lastMaskKey='',lastAvatarSize='',pointerUnlisten,viewportUnlisten
+let frame={mode:'off',ready:false,cua_tts:false,rms:0,viseme:'A',text:'',cua_text:'',utterance:''},input=null,alphaMask=[],maskVersion=0,lastMaskKey='',lastAvatarSize='',pointerUnlisten,viewportUnlisten
 let visibleViewport=null
 let geometryBusy=false,lastGeometry='',lastReportedScale=null,lastDpr=devicePixelRatio||1,scaleTimer=null,dprMedia=null,forceResize=false
 const scheduleScaleRefit=()=>{
@@ -88,26 +88,44 @@ const pointerReady=Promise.all([
 sizeButton($('size'),desiredSize)
 const send=value=>{if(socket.readyState===1&&socket.bufferedAmount<16000)socket.send(JSON.stringify(value))}
 function positionSurface(){
-  const bubble=$('bubble'),panel=$('surface'),nodes=[bubble,panel].filter(n=>!n.hidden)
+  const bubble=$('bubble'),cuaBubble=$('cua-bubble'),panel=$('surface')
+  const nodes=[bubble,cuaBubble,panel].filter(n=>n&&!n.hidden)
   if(!nodes.length)return
   const [x,y,w,h]=viewport(),avatar=$('avatar').getBoundingClientRect(),tools=$('tools').getBoundingClientRect()
-  const fit=avatar.width/$('avatar').offsetWidth||1,gap=12*fit
+  const fit=avatar.width/$('avatar').offsetWidth||1,gap=10*fit
   // Measure content only after setting its final width/height limits. Never use
   // yesterday's constrained height to calculate today's position.
   bubble.style.width='256px';bubble.style.right='auto'
+  if(cuaBubble){cuaBubble.style.width='256px';cuaBubble.style.right='auto'}
   for(const n of nodes)n.style.maxHeight=(Math.max(1,h-24)/fit)+'px'
-  const bubbleHeight=bubble.hidden?0:Math.min({small:90,medium:180,large:260}[bubbleSize]*fit,bubble.getBoundingClientRect().height)
+  const bubbleCap={small:90,medium:180,large:260}[bubbleSize]*fit
+  const bubbleHeight=bubble.hidden?0:Math.min(bubbleCap,bubble.getBoundingClientRect().height)
+  const cuaHeight=!cuaBubble||cuaBubble.hidden?0:Math.min(bubbleCap,cuaBubble.getBoundingClientRect().height)
   const panelHeight=panel.hidden?0:Math.min((panel.dataset.layout==='tasks'?384:256)*fit,panel.getBoundingClientRect().height)
-  const separation=nodes.length>1?gap:0,needed=bubbleHeight+panelHeight+separation
+  const separation=Math.max(0,nodes.length-1)*gap,needed=bubbleHeight+cuaHeight+panelHeight+separation
   const above=Math.max(0,avatar.top-gap-(y+12)),below=Math.max(0,y+h-12-(tools.bottom+gap))
   let side=desiredPanel?surfaceSide:null
   if(!side || (side==='above'?above:below)<Math.min(needed,80*fit))
     side=above>=needed?'above':below>=needed?'below':above>=below?'above':'below'
   if(desiredPanel)surfaceSide=side
-  const space=side==='above'?above:below
-  const bubbleBudget=panel.hidden?space:Math.min(bubbleHeight,Math.max(0,(space-separation)*.3))
-  const bh=Math.min(bubbleHeight,bubbleBudget),ph=Math.min(panelHeight,Math.max(0,space-bh-separation))
+  const space=Math.max(0,(side==='above'?above:below)-separation)
+  const totalBubbles=bubbleHeight+cuaHeight
+  const bubblesBudget=panel.hidden?space:Math.min(totalBubbles,Math.max(0,space*.35))
+  let bh=0,ch=0
+  if(totalBubbles>0){
+    if(bubbleHeight>0&&cuaHeight>0){
+      const speechShare=Math.min(bubbleHeight,Math.max(bubblesBudget*.42,bubblesBudget-cuaHeight))
+      bh=Math.min(bubbleHeight,speechShare)
+      ch=Math.min(cuaHeight,Math.max(0,bubblesBudget-bh))
+    }else if(bubbleHeight>0){
+      bh=Math.min(bubbleHeight,bubblesBudget)
+    }else{
+      ch=Math.min(cuaHeight,bubblesBudget)
+    }
+  }
+  const ph=Math.min(panelHeight,Math.max(0,space-bh-ch))
   if(!bubble.hidden)bubble.style.maxHeight=Math.max(1,bh/fit)+'px'
+  if(cuaBubble&&!cuaBubble.hidden)cuaBubble.style.maxHeight=Math.max(1,ch/fit)+'px'
   if(!panel.hidden)panel.style.maxHeight=Math.max(1,ph/fit)+'px'
   let edge=side==='above'?avatar.top-gap:tools.bottom+gap
   for(const n of nodes){
@@ -121,25 +139,55 @@ function positionSurface(){
   // Measurement temporarily expands the bubble and can clamp scrollTop to zero.
   // Follow the newest line only after restoring the final visible height.
   if(!bubble.hidden)bubble.scrollTop=bubble.scrollHeight
+  if(cuaBubble&&!cuaBubble.hidden)cuaBubble.scrollTop=cuaBubble.scrollHeight
 }
 const caption=()=>{
   const text=input?.text||frame.text
-  const changed=$('bubble').hidden===Boolean(text)||$('text').textContent!==text
+  const cuaText=frame.mode==='cua'?(frame.cua_text||''):''
+  const cuaEl=$('cua-bubble'),cuaSpan=$('cua-text')
+  const bubbleChanged=$('bubble').hidden===Boolean(text)||$('text').textContent!==text||$('bubble').dataset.input!==String(Boolean(input))
+  const cuaChanged=Boolean(cuaEl)&&(cuaEl.hidden===Boolean(cuaText)||cuaSpan.textContent!==cuaText)
   $('bubble').hidden=!text;$('bubble').dataset.input=String(Boolean(input));$('keyboard').toggleAttribute('hidden',!input)
   if($('text').textContent!==text)$('text').textContent=text
-  if(changed){positionSurface();void refreshMask()}
+  if(cuaEl){
+    cuaEl.hidden=!cuaText
+    if(cuaSpan.textContent!==cuaText)cuaSpan.textContent=cuaText
+  }
+  if(bubbleChanged||cuaChanged){positionSurface();void refreshMask()}
 }
 const clearInput=()=>{clearTimeout(inputTimer);input=null;caption()}
+const cuaTtsSvg=on=>`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${on?'<path d="M19.114 5.636a9 9 0 0 1 0 12.728M16.463 8.288a5.25 5.25 0 0 1 0 7.424M6.75 8.25l4.72-4.72a.75.75 0 0 1 1.28.53v15.88a.75.75 0 0 1-1.28.53l-4.72-4.72H4.51c-.88 0-1.704-.507-1.938-1.354A9.009 9.009 0 0 1 2.25 12c0-.83.112-1.633.322-2.396C2.806 8.756 3.63 8.25 4.51 8.25H6.75Z"/>':'<path d="M17.25 9.75 19.5 12m0 0 2.25 2.25M19.5 12l2.25-2.25M19.5 12l-2.25 2.25m-10.5-6 4.72-4.72a.75.75 0 0 1 1.28.53v15.88a.75.75 0 0 1-1.28.53l-4.72-4.72H4.51c-.88 0-1.704-.507-1.938-1.354A9.009 9.009 0 0 1 2.25 12c0-.83.112-1.633.322-2.396C2.806 8.756 3.63 8.25 4.51 8.25H6.75Z"/>'}</svg>`
 const controls=()=>{
+  const modeName=m=>m==='online'?'交互模式':m==='cua'?'电脑操作模式':'播报模式'
+  const cuaActive=frame.mode==='cua'
+  let maskChanged=false
+  $('tools').dataset.cuaActive=String(cuaActive)
+  const cuaTtsBtn=$('cua-tts')
+  if(cuaTtsBtn){
+    const ttsOn=cuaActive&&frame.cua_tts===true
+    const prevHidden=cuaTtsBtn.hidden
+    cuaTtsBtn.hidden=!cuaActive
+    cuaTtsBtn.disabled=!cuaActive
+    cuaTtsBtn.setAttribute('aria-pressed',String(ttsOn))
+    cuaTtsBtn.setAttribute('aria-label',ttsOn?'关闭电脑操作声音':'开启电脑操作声音')
+    cuaTtsBtn.title=ttsOn?'电脑操作声音：已开启（点击关闭）':'电脑操作声音：已关闭（点击开启）'
+    if(cuaTtsBtn.dataset.ttsState!==String(ttsOn)){
+      cuaTtsBtn.dataset.ttsState=String(ttsOn)
+      cuaTtsBtn.innerHTML=cuaTtsSvg(ttsOn)
+    }
+    if(prevHidden!==cuaTtsBtn.hidden)maskChanged=true
+  }
   for(const b of document.querySelectorAll('[data-mode]')){
     const active=frame.mode===b.dataset.mode
+    const visible=frame.mode==='off'||active
+    if(b.hidden!==!visible){b.hidden=!visible;maskChanged=true}
     const sleeping=active&&b.dataset.mode==='online'&&frame.sleeping===true
     const waking=sleeping&&frame.waking===true
     const connecting=(active&&!frame.ready&&!sleeping)||waking
     b.disabled=false;b.setAttribute('aria-pressed',String(active));b.setAttribute('aria-busy',String(connecting))
     b.querySelector('[data-connecting-ring]').hidden=!connecting
-    b.setAttribute('aria-label',waking?'正在唤醒交互模式':sleeping?'交互模式休眠中，点击关闭':`${active?'关闭':'打开'}${b.dataset.mode==='online'?'交互模式':'播报模式'}`)
-    b.title=waking?'正在唤醒交互模式…':connecting?`正在连接${b.dataset.mode==='online'?'交互模式':'播报模式'}`:b.getAttribute('aria-label')
+    b.setAttribute('aria-label',waking?'正在唤醒交互模式':sleeping?'交互模式休眠中，点击关闭':`${active?'关闭':'打开'}${modeName(b.dataset.mode)}`)
+    b.title=waking?'正在唤醒交互模式…':connecting?`正在连接${modeName(b.dataset.mode)}`:b.getAttribute('aria-label')
     let badge=b.querySelector('[data-duet-mode-sleep]')
     if(!badge&&b.dataset.mode==='online'){
       badge=document.createElement('span');badge.dataset.duetModeSleep='';badge.textContent='zzz';badge.setAttribute('aria-hidden','true')
@@ -147,8 +195,9 @@ const controls=()=>{
     }
     if(badge)badge.hidden=!sleeping||waking
   }
+  if(maskChanged)void refreshMask()
   $('dot').style.color=frame.ready&&!frame.sleeping?'#7fd6a6':'#ed9b35'
-  const status=frame.mode==='off'?'语音未开启':frame.waking?'正在唤醒…':frame.sleeping?'交互模式休眠':!frame.ready?'正在连接…':frame.mode==='online'?'交互模式':'播报模式'
+  const status=frame.mode==='off'?'语音未开启':frame.waking?'正在唤醒…':frame.sleeping?'交互模式休眠':!frame.ready?'正在连接…':modeName(frame.mode)
   if($('status').textContent!==status)$('status').textContent=status
 }
 const close=()=>{
@@ -208,7 +257,7 @@ socket.onmessage=e=>{
     else if(message.type==='local_state'){
       const prevBubble=bubbleSize
       menu.update(message);bubbleSize=message.bubble;positionSurface();last=Date.now()
-      if(bubbleSize!==prevBubble&&!$('bubble').hidden)void refreshMask()
+      if(bubbleSize!==prevBubble&&(!$('bubble').hidden||($('cua-bubble')&&!$('cua-bubble').hidden)))void refreshMask()
       if(message.toast&&message.toast!==lastNotice&&frame.mode==='off'&&message.items.find(i=>i.id===message.toast)?.status==='completed')
         model?.update({...frame,text:'完成了',utterance:'notice-'+message.toast})
       lastNotice=message.toast
@@ -222,7 +271,7 @@ socket.onmessage=e=>{
 socket.onclose=close;socket.onerror=close
 const timer=setInterval(()=>{
   if(liveness.expired()){close();return}
-  if(Date.now()-last>1500){model?.update({...frame,rms:0,text:''});frame={...frame,text:''};clearInput()}
+  if(Date.now()-last>1500){model?.update({...frame,rms:0,text:'',cua_text:''});frame={...frame,text:'',cua_text:''};clearInput()}
   send({type:'alive'})
   void reportGeometry()
 },1000)
@@ -244,7 +293,7 @@ function refreshMask(recomputeAlpha=false){
         alphaMask=model.hitMask();maskVersion++
         if(avatarRect[2]>0&&avatarRect[3]>0)lastAvatarSize=sizeKey
       }
-      const regions=confirmation.element?[rect(confirmation.element)]:menu.active?[[0,0,innerWidth,innerHeight]]:[...toolbar.regions(),...($('bubble').hidden?[]:[rect($('bubble'))]),...($('surface').hidden?[]:[rect($('surface'))]),...menu.regions()]
+      const regions=confirmation.element?[rect(confirmation.element)]:menu.active?[[0,0,innerWidth,innerHeight]]:[...toolbar.regions(),...($('bubble').hidden?[]:[rect($('bubble'))]),...($('cua-bubble')&&!$('cua-bubble').hidden?[rect($('cua-bubble'))]:[]),...($('surface').hidden?[]:[rect($('surface'))]),...menu.regions()]
       const key=JSON.stringify([maskVersion,avatarRect,regions])
       if(key!==lastMaskKey){
         await invoke('avatar_hit_mask',{mask:alphaMask,avatar:avatarRect,regions})
@@ -271,6 +320,7 @@ for(const b of document.querySelectorAll('[data-mode]')){
 }
 $('close').onclick=async()=>{if(await confirmation.ask()&&!closed){send({type:'hide'});close()}}
 $('size').onclick=()=>send({type:'size',size:nextAvatarSize(appliedSize||desiredSize)})
+if($('cua-tts'))$('cua-tts').onclick=()=>{if(frame.mode==='cua')send({type:'cua_tts',enabled:frame.cua_tts!==true})}
 let down=null
 $('avatar').tabIndex=0
 $('avatar').oncontextmenu=e=>{down=null;menu.open(e)}

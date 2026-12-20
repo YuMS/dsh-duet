@@ -42,10 +42,17 @@ const modelResource = name => {
 
 async function init(message) {
   if (initializing) return initializing
+  const expectedOrigin = (() => {
+    if (location.origin && location.origin !== 'null') return location.origin
+    if (location.protocol === 'blob:') {
+      try { return new URL(location.href.slice(5)).origin } catch { return null }
+    }
+    return null
+  })()
   base = new URL(message.assetBase)
-  if (base.origin !== location.origin || !base.pathname.endsWith('/duet/wake/')) throw Error('wake_asset_origin_invalid')
+  if (!expectedOrigin || base.origin !== expectedOrigin || !base.pathname.endsWith('/duet/wake/')) throw Error('wake_asset_origin_invalid')
   modelBase = new URL(message.modelBase || new URL('model/', base))
-  if (modelBase.origin !== location.origin || !modelBase.pathname.endsWith('/duet/wake/model/')) throw Error('wake_asset_origin_invalid')
+  if (modelBase.origin !== expectedOrigin || !modelBase.pathname.endsWith('/duet/wake/model/')) throw Error('wake_asset_origin_invalid')
   modelFiles = message.modelFiles || null
   initializing = (async () => {
     const manifest = await fetch(new URL('manifest.json', base), { cache: 'no-store' })

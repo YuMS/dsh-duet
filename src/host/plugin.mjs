@@ -11,7 +11,16 @@ import { NICKNAME_LIMIT } from '../shared/nickname.mjs'
 import { IDENTITY_TRANSPORT_HEADER, IDENTITY_TRANSPORT } from '../shared/identity.mjs'
 import { ServiceNotices } from './notices.mjs'
 import { ServiceInfo,WorkModePolicy } from './service-info.mjs'
-import {effectiveWorkPolicy} from '../shared/work-mode.mjs'
+import {effectiveWorkPolicy, roleModel} from '../shared/work-mode.mjs'
+import { runtimeMetadata } from './runtime-metadata.mjs'
+import {
+  compareDshVersions,
+  matchesRecommendedModel,
+  formatCuaModelLabel,
+  formatReasoningEffortLabel,
+  stripTrailingEffortFromLabel,
+  normalizeRecommendedCuaModel,
+} from '../shared/cua-preferences.mjs'
 import { DuetTrace } from './trace.mjs'
 import { diagnosticPayload } from '../shared/diagnostics.mjs'
 import { FeedbackService } from './feedback-store.mjs'
@@ -432,7 +441,7 @@ export function apply(ctx, options = {}) {
       await ctx.sessionController.prompt({
         requestId: job.rpcId,
         sessionId,
-        mode: 'queue',
+        mode: 'steer',
         content: [{ type: 'text', text: normalizedTask }],
       }, hostAbort.signal)
     } catch (error) {
@@ -580,6 +589,244 @@ export function apply(ctx, options = {}) {
     if(req.headers.origin!==undefined || req.headers[IDENTITY_TRANSPORT_HEADER.toLowerCase()]!==IDENTITY_TRANSPORT)return false
     try {feedback.user(req);return settingsWriteAllowed(req,{verifiedLocalIdentity:true})} catch {return false}
   }
+
+  const findCatalogModel = (catalog, selection, { fallbackAnyProvider = false, preferredProvider = null } = {}) => {
+    if (!selection || !catalog || !Array.isArray(catalog.groups)) return null
+    const inspectGroup = group => {
+      if (!group || !Array.isArray(group.models)) return null
+      const model = group.models.find(m => m?.id === selection.model)
+      if (!model) return null
+      const efforts = Array.isArray(model.reasoning?.efforts) ? model.reasoning.efforts : []
+      const wantedEffort = typeof selection.reasoningEffort === 'string' ? selection.reasoningEffort.trim() : ''
+      const matchedEffort = wantedEffort
+        ? efforts.find(e => typeof e?.id === 'string' && e.id.toLowerCase() === wantedEffort.toLowerCase())
+        : null
+      const effortSupported = !wantedEffort || efforts.length === 0 || Boolean(matchedEffort)
+      const canonicalEffort = wantedEffort ? (matchedEffort?.id || wantedEffort) : undefined
+      return {
+        group,
+        model,
+        effortSupported,
+        matchedEffort: matchedEffort || null,
+        resolvedSelection: {
+          provider: group.id,
+          model: model.id,
+          ...(canonicalEffort ? { reasoningEffort: canonicalEffort } : {}),
+        },
+      }
+    }
+    const ordered = []
+    const seen = new Set()
+    const pushGroup = id => {
+      if (!id || seen.has(id)) return
+      const group = catalog.groups.find(g => g?.id === id)
+      if (group) {
+        seen.add(id)
+        ordered.push(group)
+      }
+    }
+    if (fallbackAnyProvider) {
+      pushGroup(preferredProvider)
+      pushGroup(selection.provider)
+      for (const group of catalog.groups) pushGroup(group?.id)
+    } else {
+      pushGroup(selection.provider)
+    }
+    let fallbackHit = null
+    for (const group of ordered) {
+      const hit = inspectGroup(group)
+      if (!hit) continue
+      if (hit.effortSupported) return hit
+      if (!fallbackHit) fallbackHit = hit
+    }
+    return fallbackHit
+  }
+
+  const describeCatalogSelection = (catalog, selection, { hit = null, effortIsDefault = false } = {}) => {
+    if (!selection) {
+      return { modelName: null, effortId: null, effortLabel: null, label: '未设置' }
+    }
+    const resolvedHit = hit ?? findCatalogModel(catalog, selection)
+    const modelName = resolvedHit?.model?.name || resolvedHit?.model?.id || stripTrailingEffortFromLabel(selection.label || '', selection.reasoningEffort) || selection.model || null
+    const effortId = selection.reasoningEffort || null
+    const effortObj = effortId && Array.isArray(resolvedHit?.model?.reasoning?.efforts)
+      ? resolvedHit.model.reasoning.efforts.find(e => typeof e?.id === 'string' && e.id.toLowerCase() === effortId.toLowerCase())
+      : null
+    const effortBase = formatReasoningEffortLabel(effortId, effortObj?.name || null)
+    const effortLabel = effortBase ? `${effortBase}${effortIsDefault ? '（默认）' : ''}` : null
+    const label = formatCuaModelLabel(selection, {
+      modelName,
+      effortName: effortBase || null,
+      effortIsDefault,
+    })
+    return { modelName, effortId, effortLabel, label }
+  }
+
+  const labelCatalogModel = (catalog, selection, opts = {}) => describeCatalogSelection(catalog, selection, opts).label
+
+  const inspectCuaReadiness = async () => {
+    const cuaPolicy = await workPolicy.getCuaPolicy()
+    const minDshVersion = cuaPolicy.min_cua_dsh_version || ''
+    const dshVersion = options.dshVersion ?? runtimeMetadata.dsh_version ?? ''
+    const versionCmp = minDshVersion && dshVersion ? compareDshVersions(dshVersion, minDshVersion) : null
+    const dshVersionOk = !minDshVersion || !dshVersion || (versionCmp !== null && versionCmp >= 0)
+
+    const cuaEnabled = ctx.get?.('cuaEnabled') === true
+    const computerUse = ctx.get?.('computerUse')
+    const cuaProvider = typeof computerUse?.providerName === 'string' ? computerUse.providerName : ''
+    const cuaAccess = ctx.get?.('cuaAccess')
+    const cuaPluginReady = cuaEnabled && Boolean(cuaProvider) && Boolean(cuaAccess)
+
+    let osStatus = null
+    if (cuaAccess && typeof cuaAccess.systemStatus === 'function') {
+      try {
+        osStatus = await Promise.race([
+          Promise.resolve(cuaAccess.systemStatus()),
+          new Promise((_, reject) => setTimeout(() => reject(new Error('cua_status_timeout')), 1500)),
+        ])
+      } catch { osStatus = null }
+    }
+
+    let catalog = null
+    try { catalog = await readModelCatalog(ctx) } catch { catalog = null }
+    const pub = settings.public()
+    const configuredModel = pub.agent_options?.executor_model || null
+    const catalogDefault = catalog?.default && typeof catalog.default === 'object'
+      ? {
+          provider: catalog.default.provider,
+          model: catalog.default.model,
+          ...(catalog.default.reasoningEffort ? { reasoningEffort: catalog.default.reasoningEffort } : {}),
+        }
+      : null
+    const rawEffectiveModel = configuredModel || catalogDefault
+    const currentHit = rawEffectiveModel ? findCatalogModel(catalog, rawEffectiveModel) : null
+    const currentExplicitEffort = rawEffectiveModel?.reasoningEffort || null
+    const currentDefaultEffort = currentHit?.model?.reasoning?.defaultEffort || null
+    const currentEffectiveEffort = currentExplicitEffort || currentDefaultEffort || null
+    const currentEffortIsDefault = !currentExplicitEffort && Boolean(currentDefaultEffort)
+    const effectiveModel = rawEffectiveModel
+      ? {
+          provider: rawEffectiveModel.provider,
+          model: rawEffectiveModel.model,
+          ...(currentEffectiveEffort ? { reasoningEffort: currentEffectiveEffort } : {}),
+        }
+      : null
+    const recommendedModel = cuaPolicy.recommended_cua_model || null
+    const preferredProvider = effectiveModel?.provider || catalogDefault?.provider || null
+    const recommendedHit = recommendedModel
+      ? findCatalogModel(catalog, recommendedModel, { fallbackAnyProvider: true, preferredProvider })
+      : null
+    const recommendedAvailable = Boolean(recommendedHit && recommendedHit.effortSupported)
+    const recommendedTarget = recommendedHit?.resolvedSelection || recommendedModel
+    const modelMatches = matchesRecommendedModel(effectiveModel, recommendedTarget, {
+      ignoreProvider: !recommendedHit,
+    })
+    const sameModelOnlyEffortDiffers = Boolean(
+      !modelMatches
+      && effectiveModel
+      && recommendedTarget
+      && effectiveModel.model === recommendedTarget.model
+      && (!recommendedHit || effectiveModel.provider === recommendedTarget.provider)
+      && Boolean(recommendedTarget.reasoningEffort),
+    )
+    const currentDesc = describeCatalogSelection(catalog, effectiveModel, { hit: currentHit, effortIsDefault: currentEffortIsDefault })
+    const recommendedDesc = recommendedModel
+      ? describeCatalogSelection(catalog, recommendedHit ? { ...recommendedModel, ...recommendedHit.resolvedSelection } : recommendedModel, { hit: recommendedHit })
+      : null
+
+    const blockers = []
+    if (!dshVersionOk) {
+      blockers.push({
+        code: 'dsh_version_too_old',
+        title: `DSH 版本过低（当前 ${dshVersion}，需 ≥ ${minDshVersion}）`,
+        detail: `电脑操作模式需要 DeepSeek Harness ${minDshVersion} 或更高版本，请先升级 DSH 后重启。`,
+      })
+    }
+    if (!cuaEnabled) {
+      blockers.push({
+        code: 'cua_plugin_disabled',
+        title: 'DSH 桌面控制（CUA）插件未开启',
+        detail: '请在 DSH 左下角「设置 → 插件 / 桌面控制 (Computer Use)」中开启 CUA 插件，完成后点击“重新检测”。',
+      })
+    } else if (!cuaPluginReady) {
+      blockers.push({
+        code: 'cua_plugin_not_ready',
+        title: 'DSH 桌面控制（CUA）服务尚未就绪',
+        detail: 'CUA 插件已开启但本机桌面驱动未加载，请检查 DSH 插件状态或重启 DSH 后重试。',
+      })
+    }
+    if (cuaPluginReady && osStatus && typeof osStatus === 'object') {
+      if (osStatus.platform === 'darwin') {
+        if (osStatus.accessibility === false) {
+          blockers.push({
+            code: 'cua_macos_accessibility',
+            title: '缺少 macOS「辅助功能」权限',
+            detail: '请在 系统设置 → 隐私与安全性 → 辅助功能 中允许 DeepSeek Harness 控制电脑。',
+            action: { kind: 'open_os_settings', permission: 'accessibility', label: '打开辅助功能设置' },
+          })
+        }
+        if (osStatus.screenRecording === false) {
+          blockers.push({
+            code: 'cua_macos_screen_recording',
+            title: '缺少 macOS「屏幕录制」权限',
+            detail: '请在 系统设置 → 隐私与安全性 → 屏幕与系统音频录制 中允许 DeepSeek Harness 截屏。',
+            action: { kind: 'open_os_settings', permission: 'screenRecording', label: '打开屏幕录制设置' },
+          })
+        }
+      } else if (osStatus.platform === 'windows') {
+        if (osStatus.sessionLocked === true) {
+          blockers.push({
+            code: 'cua_windows_session_locked',
+            title: '当前 Windows 桌面处于锁屏状态',
+            detail: '锁屏状态下无法截屏和操控窗口，请解锁桌面后重试。',
+          })
+        } else if (osStatus.captureAvailable === false) {
+          blockers.push({
+            code: 'cua_windows_capture_unavailable',
+            title: '当前 Windows 桌面暂无法截屏',
+            detail: '请确认当前会话位于前台桌面，未被锁屏或远程断开遮挡。',
+          })
+        }
+      }
+    }
+    const effectivePolicy = effectiveWorkPolicy(pub, workPolicy.current)
+    if (effectivePolicy.work_mode_policy === 'direct_only') {
+      blockers.push({
+        code: 'agent_mode_disabled',
+        title: '服务端当前已禁用代理 / 电脑操作模式',
+        detail: '当前语音服务端策略仅允许输入模式（direct_only），暂不可开启电脑操作模式。',
+      })
+    }
+
+    return {
+      ok: blockers.length === 0,
+      dsh_version: dshVersion || null,
+      min_cua_dsh_version: minDshVersion || null,
+      dsh_version_ok: dshVersionOk,
+      cua_enabled: cuaEnabled,
+      cua_provider: cuaProvider || null,
+      cua_plugin_ready: cuaPluginReady,
+      os_status: osStatus,
+      current_model: effectiveModel,
+      current_model_source: configuredModel ? 'configured' : catalogDefault ? 'default' : 'none',
+      current_model_label: currentDesc.label,
+      current_model_name: currentDesc.modelName,
+      current_reasoning_effort: currentDesc.effortId,
+      current_reasoning_effort_label: currentDesc.effortLabel,
+      current_reasoning_effort_is_default: currentEffortIsDefault,
+      recommended_model: recommendedModel,
+      recommended_resolved_model: recommendedHit?.resolvedSelection || null,
+      recommended_model_label: recommendedDesc ? recommendedDesc.label : null,
+      recommended_model_name: recommendedDesc ? recommendedDesc.modelName : null,
+      recommended_reasoning_effort: recommendedDesc ? recommendedDesc.effortId : null,
+      recommended_reasoning_effort_label: recommendedDesc ? recommendedDesc.effortLabel : null,
+      recommended_available: recommendedAvailable,
+      model_matches: modelMatches,
+      same_model_effort_only: sameModelOnlyEffortDiffers,
+      blockers,
+      revision: pub.revision,
+    }
+  }
   ctx.effect(() => {
     syncFeed = registerSyncFeed(ctx, {
       snapshot: async (cursor, epoch) => {
@@ -687,6 +934,63 @@ export function apply(ctx, options = {}) {
     }
     if (req.method === 'GET' && pathname === `${ROUTE}/api/voice/service-info`) {
       sendJson(res, 200, await serviceInfo.get())
+      return
+    }
+    if (req.method === 'GET' && pathname === `${ROUTE}/api/voice/cua-readiness`) {
+      const rejection = requestRejection(ctx, req, peer)
+      if (rejection) { sendError(res, rejection, 'DSH connection required'); return }
+      sendJson(res, 200, await inspectCuaReadiness())
+      return
+    }
+    if (req.method === 'POST' && pathname === `${ROUTE}/api/voice/cua-apply-model`) {
+      const rejection = requestRejection(ctx, req, peer)
+      if (rejection) { sendError(res, rejection, 'DSH connection required'); return }
+      if (!identityWriteAllowed(req)) { sendError(res, 403, 'same-origin model request required'); return }
+      try {
+        const body = await readJson(req)
+        const cuaPolicy = await workPolicy.getCuaPolicy()
+        const requested = body.model ? normalizeRecommendedCuaModel(body.model) : cuaPolicy.recommended_cua_model
+        if (!requested) { sendError(res, 400, 'recommended_model_unavailable'); return }
+        const catalog = await readModelCatalog(ctx)
+        const pub = settings.public()
+        const preferredProvider = pub.agent_options?.executor_model?.provider || catalog?.default?.provider || null
+        const hit = findCatalogModel(catalog, requested, { fallbackAnyProvider: !body.model, preferredProvider })
+        if (!hit || !hit.effortSupported) {
+          sendJson(res, 409, { ok: false, error_code: 'model_not_available_in_catalog', detail: `当前 DSH 模型目录中未找到 ${labelCatalogModel(catalog, requested)}` })
+          return
+        }
+        const selection = roleModel(hit.resolvedSelection)
+        const updated = await settings.updateExecutorModel(selection)
+        Object.assign(voice, settings.effective())
+        sendJson(res, 200, { ok: true, model: selection, revision: updated.revision, readiness: await inspectCuaReadiness() })
+      } catch (error) {
+        sendError(res, 400, error.message || 'cua_apply_model_failed')
+      }
+      return
+    }
+    if (req.method === 'POST' && pathname === `${ROUTE}/api/voice/cua-open-os-settings`) {
+      const rejection = requestRejection(ctx, req, peer)
+      if (rejection) { sendError(res, rejection, 'DSH connection required'); return }
+      if (!identityWriteAllowed(req)) { sendError(res, 403, 'same-origin settings request required'); return }
+      try {
+        const body = await readJson(req)
+        const permission = body.permission
+        if (!['accessibility', 'screenRecording'].includes(permission)) {
+          sendError(res, 400, 'invalid_cua_permission'); return
+        }
+        const cuaAccess = ctx.get?.('cuaAccess')
+        if (!cuaAccess) { sendError(res, 503, 'cua_access_unavailable'); return }
+        if (typeof cuaAccess.requestPermission === 'function') {
+          await cuaAccess.requestPermission(permission, 'zh-CN')
+        } else if (typeof cuaAccess.openSettings === 'function') {
+          await cuaAccess.openSettings(permission, 'zh-CN')
+        } else {
+          sendError(res, 503, 'cua_open_settings_unsupported'); return
+        }
+        sendJson(res, 200, { ok: true })
+      } catch (error) {
+        sendError(res, 503, error.message || 'cua_open_settings_failed')
+      }
       return
     }
     if (req.method === 'POST' && pathname === `${ROUTE}/api/voice/dedicated-workspace`) {

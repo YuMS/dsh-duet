@@ -3,10 +3,22 @@ export const DIAGNOSTICS_PROTOCOL = 'client_diagnostics_v1'
 export const CONNECTION_ATTEMPT_PROTOCOL = 'duet_connection_attempt_v1'
 export function diagnosticFailure(error, phase = 'opening') {
   const message = typeof error === 'string' ? error : error?.message || ''
-  const code = /cannot get property .*without inject|dependencies_unavailable/.test(message)
-    ? 'dsh_dependency_unavailable'
-    : /^[a-z][a-z0-9_]{0,63}$/.test(message) ? message
-      : phase === 'agent_prepare' ? 'agent_initialization_failed' : 'voice_initialization_failed'
+  const rawCode = typeof error === 'object' && error !== null && typeof error.code === 'string' ? error.code : ''
+  const text = `${rawCode} ${message}`
+  let code
+  if (/cannot get property .*without inject|dependencies_unavailable/.test(message)) code = 'dsh_dependency_unavailable'
+  else if (/cannot pin session|WorkspaceArchivedSessionPinError|session is archived/i.test(text)) code = 'agent_main_session_archived'
+  else if (/\bELOCKED\b|Lock file is already being held|agent_state_locked/i.test(text)) code = 'agent_state_locked'
+  else if (/SQLITE_BUSY|database is locked/i.test(text)) code = 'agent_sqlite_busy'
+  else if (/SQLITE_CORRUPT|database disk image is malformed/i.test(text)) code = 'agent_sqlite_corrupt'
+  else if (/SQLITE_READONLY|readonly database/i.test(text)) code = 'agent_sqlite_readonly'
+  else if (/SQLITE_/i.test(text)) code = 'agent_sqlite_error'
+  else if (/\bENOSPC\b|no space left/i.test(text)) code = 'agent_disk_full'
+  else if (/\bEACCES\b|\bEPERM\b|permission denied/i.test(text)) code = 'agent_permission_denied'
+  else if (/\bENOENT\b|no such file or directory/i.test(text)) code = 'agent_path_not_found'
+  else if (phase === 'agent_prepare' && /(?:model|provider).*(?:not found|unavailable|unknown)|unknown.*model/i.test(text)) code = 'agent_model_unavailable'
+  else if (/^[a-z][a-z0-9_]{0,63}$/.test(message)) code = message
+  else code = phase === 'agent_prepare' ? 'agent_initialization_failed' : 'voice_initialization_failed'
   return {code, phase, ...(error?.name ? {name:error.name} : {})}
 }
 export function isConnectionFailure(row) {

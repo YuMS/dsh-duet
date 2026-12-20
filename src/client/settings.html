@@ -13,13 +13,17 @@
     h1{margin:0;font-size:52px;font-weight:750;letter-spacing:-2px;line-height:1.05}
     #duetMark{display:inline-block;width:9px;height:9px;margin-left:4px;border-radius:50%;font-size:0;background:currentColor}
     .sub{margin:14px 0 30px;color:var(--muted);font-size:15px}
-    .settings-shell{display:grid;grid-template-columns:158px minmax(0,1fr);gap:32px;align-items:start}
+    .settings-shell{display:grid;grid-template-columns:178px minmax(0,1fr);gap:32px;align-items:start}
     .settings-nav{position:sticky;top:24px;display:grid;gap:4px;padding-top:8px}
     .settings-nav a{display:flex;align-items:center;justify-content:space-between;gap:6px;color:var(--muted);text-decoration:none;padding:9px 12px;border-radius:9px;font-size:13px;transition:background .15s,color .15s}
     .settings-nav a:hover,.settings-nav a[aria-current=true]{background:#b3e9cb10;color:var(--accent)}
     .settings-nav small{color:#82998a;font-size:10px;letter-spacing:1.5px;padding:12px;margin-bottom:2px}
     .new-badge{display:inline-flex;align-items:center;padding:2px 7px;border-radius:999px;font-size:10px;font-weight:700;letter-spacing:.6px;line-height:1.3;background:#ed9b3526;color:#f7c57a;border:1px solid #ed9b3560;text-transform:uppercase;flex-shrink:0}
-    #wake-settings h2{display:flex;align-items:center;gap:10px}
+    #cua-settings h2,#wake-settings h2{display:flex;align-items:center;gap:10px}
+    .cua-broadcast-card{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:14px 16px;margin:0 0 12px;border:1px solid #355442;border-radius:12px;background:#14231b;cursor:pointer}
+    .cua-broadcast-card label{display:flex;align-items:center;gap:6px;margin:0;cursor:pointer;font-weight:600;color:var(--text)}
+    .cua-broadcast-pill{font-size:11px;font-weight:600;padding:3px 9px;border-radius:999px;background:#25382e;color:var(--muted);border:1px solid #385244;white-space:nowrap;flex-shrink:0}
+    .cua-broadcast-pill[data-on=true]{background:#1f4a34;color:#b3e9cb;border-color:#3d7e5c}
     #wake-settings[data-wake-highlight=true]{border-color:#ed9b3599;box-shadow:0 0 0 3px #ed9b3522,0 4px 20px #00000014;transition:border-color .4s,box-shadow .4s}
     .settings-content{min-width:0}.panel{background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:28px;scroll-margin-top:24px;box-shadow:0 4px 20px #00000008}
     h2{margin:0 0 18px;font-size:17px;font-weight:650;letter-spacing:-.3px}h3{font-weight:600}
@@ -72,7 +76,7 @@
   <div class="settings-shell">
   <nav class="settings-nav" aria-label="设置分组">
     <small>偏好设置</small>
-    <a href="#work-settings">工作方式</a><a href="#nickname-settings">助手昵称</a><a href="#voice-settings">音色</a><a href="#avatar-settings">3D 形象</a><a href="#microphone-settings">麦克风</a><a href="#wake-settings"><span>休眠与唤醒</span><span class="new-badge" data-wake-new-badge>NEW</span></a><a href="#shortcut-settings">快捷键</a>
+    <a href="#work-settings">工作方式</a><a href="#cua-settings"><span>电脑操作 (CUA)</span><span class="new-badge" data-cua-new-badge>NEW</span></a><a href="#nickname-settings">助手昵称</a><a href="#voice-settings">音色</a><a href="#avatar-settings">3D 形象</a><a href="#microphone-settings">麦克风</a><a href="#wake-settings"><span>休眠与唤醒</span><span class="new-badge" data-wake-new-badge>NEW</span></a><a href="#shortcut-settings">快捷键</a>
     <small>服务与帮助</small>
     <a href="#tutorial-settings">使用教学</a><a href="#feedback-settings">意见反馈</a>
   </nav>
@@ -105,6 +109,28 @@
       <h2 style="margin:0">工作方式</h2>
     </div>
     <div id="workModeSettings">正在读取工作方式…</div>
+  </section>
+  <section class="panel" id="cua-settings" style="margin-bottom:18px">
+    <h2><span>电脑操作 (CUA)</span><span class="new-badge" data-cua-new-badge>NEW</span></h2>
+    <div class="cua-broadcast-card">
+      <label for="cuaVoiceBroadcast"><input id="cuaVoiceBroadcast" type="checkbox" style="width:auto"> 电脑操作默认开启语音播报</label>
+      <span id="cuaVoiceBroadcastPill" class="cua-broadcast-pill" data-on="false">默认静音</span>
+    </div>
+    <p class="section-note">作为每次进入电脑操作模式的默认状态。开启后会播放语音并播报操作结果；关闭时默认静音（仍实时显示对话文字与操作进度）。进入电脑操作模式后，也可随时通过形象下方或界面上的声音按钮临时开关，不会改写此处默认设置。</p>
+    <div id="cuaReadinessBox" style="margin:14px 0;padding:14px 16px;border:1px solid var(--line);border-radius:12px;background:#142119">
+      <div class="cards" style="margin:0 0 10px">
+        <div class="metric"><small>DSH 版本</small><strong id="cuaDshVersion">检查中</strong></div>
+        <div class="metric"><small>CUA 插件</small><strong id="cuaPluginState">检查中</strong></div>
+        <div class="metric"><small>当前任务模型</small><strong id="cuaCurrentModel">检查中</strong></div>
+      </div>
+      <div id="cuaRecommendedRow" class="muted" style="font-size:12px;margin-bottom:8px"></div>
+      <div id="cuaBlockersList" style="display:grid;gap:6px;margin-bottom:10px" hidden></div>
+      <div class="row" style="margin-top:6px;flex-wrap:wrap">
+        <button id="cuaApplyRecommendedModel" type="button" hidden>切换为推荐模型</button>
+        <button id="cuaRefreshReadiness" type="button" class="secondary">重新检测环境</button>
+      </div>
+    </div>
+    <p id="cuaSettingsStatus" class="muted" role="status" aria-live="polite"></p>
   </section>
   <section class="panel" id="nickname-settings" style="margin-bottom:18px">
     <h2>助手昵称</h2>
@@ -353,12 +379,12 @@
     if(enabled||await avatarConfirm.ask())avatarSave({enabled});
   };
   window.addEventListener('pagehide',()=>{avatarConfirm.dispose();avatarChannel?.close();window.removeEventListener('storage',avatarStorage);},{once:true});
-  import { identityFetch } from '/duet/assets/client/identity.mjs?v=0.4.2';
+  import { identityFetch } from '/duet/assets/client/identity.mjs?v=0.5.0';
   import { mountWorkMode, workModeOnboarding } from '/duet/assets/client/work-mode.mjs';
   const modePreview=workModeOnboarding(undefined,{preview:true});
   let previewRequested=new URL(location.href).searchParams.get('preview')==='work-mode';
   window.addEventListener('pagehide',()=>modePreview.dispose(),{once:true});
-  void mountWorkMode(document.getElementById('workModeSettings'),{saved:()=>void loadDuetConfig(true).catch(()=>{})}).catch(()=>{
+  void mountWorkMode(document.getElementById('workModeSettings'),{saved:()=>{void loadDuetConfig(true).catch(()=>{});void loadCuaReadiness();}}).catch(()=>{
     document.getElementById('workModeSettings').textContent='暂时无法读取工作方式，请刷新重试。';
   });
   import('/duet/assets/client/voices.mjs').then(({mountVoices})=>{
@@ -369,6 +395,24 @@
     const disposeWakeSettings=mountWakeSettings(document.getElementById('wake-settings'));
     window.addEventListener('pagehide',disposeWakeSettings,{once:true});
   }).catch(()=>{document.querySelector('#wake-settings [data-wake-status]').textContent='唤醒设置暂不可用，请刷新后重试。';});
+  import('/duet/assets/shared/cua-preferences.mjs').then(({readCuaPreferences,saveCuaPreferences,subscribeCuaPreferences})=>{
+    const toggle=document.getElementById('cuaVoiceBroadcast');
+    const pill=document.getElementById('cuaVoiceBroadcastPill');
+    const status=document.getElementById('cuaSettingsStatus');
+    const syncToggle=()=>{
+      const on=readCuaPreferences().voiceBroadcast===true;
+      toggle.checked=on;
+      if(pill){pill.dataset.on=String(on);pill.textContent=on?'默认开启播报':'默认静音';}
+    };
+    syncToggle();
+    toggle.onchange=()=>{
+      saveCuaPreferences({voiceBroadcast:toggle.checked,voiceBroadcastChosen:true});
+      syncToggle();
+      status.textContent=toggle.checked?'已保存：电脑操作默认开启语音播报。':'已保存：电脑操作默认静音（仍显示文字）。';
+    };
+    const stopCuaPrefs=subscribeCuaPreferences(syncToggle);
+    window.addEventListener('pagehide',stopCuaPrefs,{once:true});
+  }).catch(()=>{});
   const base = "/duplex-control/api";
   let debugEnabled = false, settingsRevision = null, feedbackSubmitting = false;
   let nicknameDirty = false, nicknameRevision = null;
@@ -604,8 +648,77 @@
       panel.hidden=false;
     } catch { panel.hidden=true;target.replaceChildren(); }
   }
+  async function loadCuaReadiness() {
+    try {
+      const r = await api('/voice/cua-readiness');
+      if (!r || typeof r.ok !== 'boolean') return;
+      $('cuaDshVersion').textContent = r.dsh_version
+        ? `${r.dsh_version}${r.dsh_version_ok ? '' : `（需 ≥ ${r.min_cua_dsh_version}）`}`
+        : '未知';
+      $('cuaPluginState').textContent = r.cua_plugin_ready ? '已就绪' : r.cua_enabled ? '未就绪' : '未开启';
+      $('cuaCurrentModel').textContent = r.current_model_name
+        ? `${r.current_model_name}${r.current_reasoning_effort_label ? `（思考等级：${r.current_reasoning_effort_label}）` : ''}`
+        : (r.current_model_label || '默认模型');
+      const recRow = $('cuaRecommendedRow');
+      const applyBtn = $('cuaApplyRecommendedModel');
+      if (r.recommended_model_label) {
+        const effortOnly = r.same_model_effort_only === true && Boolean(r.recommended_reasoning_effort_label);
+        recRow.textContent = r.model_matches
+          ? `服务端推荐：${r.recommended_model_label}（已匹配）`
+          : effortOnly
+            ? `服务端推荐：${r.recommended_model_label}${r.recommended_available ? `（模型已一致，建议将思考等级设为 ${r.recommended_reasoning_effort_label}）` : '（当前模型目录暂不支持该思考等级）'}`
+            : `服务端推荐：${r.recommended_model_label}${r.recommended_available ? '（建议切换以获得更快响应）' : '（当前模型目录暂不可用）'}`;
+        applyBtn.hidden = r.model_matches || !r.recommended_available;
+        applyBtn.textContent = effortOnly
+          ? `将思考等级设为 ${r.recommended_reasoning_effort_label}`
+          : `切换为 ${r.recommended_model_label}`;
+      } else {
+        recRow.textContent = '';
+        applyBtn.hidden = true;
+      }
+      const list = $('cuaBlockersList');
+      list.replaceChildren();
+      const blockers = Array.isArray(r.blockers) ? r.blockers : [];
+      list.hidden = blockers.length === 0;
+      for (const item of blockers) {
+        const div = document.createElement('div');
+        div.style.cssText = 'padding:8px 10px;border-radius:8px;border:1px solid #6c383e;background:#2a1b1d;font-size:12px;color:#ffb3bc';
+        const title = document.createElement('strong');
+        title.textContent = item.title || item.code;
+        const detail = document.createElement('div');
+        detail.style.cssText = 'color:#d7b4b8;margin-top:2px';
+        detail.textContent = item.detail || '';
+        div.append(title, detail);
+        list.append(div);
+      }
+    } catch {
+      $('cuaDshVersion').textContent = '暂不可用';
+      $('cuaPluginState').textContent = '暂不可用';
+      $('cuaCurrentModel').textContent = '暂不可用';
+    }
+  }
+  $('cuaRefreshReadiness').onclick = async () => {
+    $('cuaRefreshReadiness').disabled = true;
+    $('cuaSettingsStatus').textContent = '正在检测电脑操作环境…';
+    try { await loadCuaReadiness(); $('cuaSettingsStatus').textContent = '环境检测已更新。'; }
+    finally { $('cuaRefreshReadiness').disabled = false; }
+  };
+  $('cuaApplyRecommendedModel').onclick = async () => {
+    $('cuaApplyRecommendedModel').disabled = true;
+    $('cuaSettingsStatus').textContent = '正在切换推荐模型…';
+    try {
+      const result = await api('/voice/cua-apply-model', {method:'POST', headers:{'Content-Type':'application/json','X-Duplex-Settings':'1'}, body:JSON.stringify({})});
+      $('cuaSettingsStatus').textContent = `已切换为推荐模型：${result.readiness?.recommended_model_label || '推荐模型'}。`;
+      await Promise.all([loadCuaReadiness(), loadDuetConfig(true)]);
+    } catch (error) {
+      $('cuaSettingsStatus').textContent = `切换失败：${error.message}`;
+    } finally {
+      $('cuaApplyRecommendedModel').disabled = false;
+    }
+  };
   async function initialize() {
     await loadDuetConfig(true);
+    void loadCuaReadiness();
     if (debugEnabled) {
       await refresh();
       composerRequest('composer/get').then(composer => showComposer(composer)).catch(() => {});
@@ -614,7 +727,7 @@
   }
   $('openTutorial').onclick = async () => {
     try {
-      const {requestTutorial} = await import('/duet/assets/client/tutorial-request.mjs?v=0.4.2');
+      const {requestTutorial} = await import('/duet/assets/client/tutorial-request.mjs?v=0.5.0');
       requestTutorial(localStorage);
       $('tutorialStatus').textContent = '请回到 DSH 页面继续教学。';
     } catch { $('tutorialStatus').textContent = '暂时无法打开教学，请允许浏览器存储后重试。'; }
@@ -623,11 +736,11 @@
   setInterval(() => { loadDuetConfig().catch(showConnectionUnavailable); }, 2000);
   void loadNotices();
   setInterval(loadNotices, 60000);
-  import('/duet/assets/client/shortcuts.mjs?v=0.4.2').then(({mountShortcutSettings}) => {
+  import('/duet/assets/client/shortcuts.mjs?v=0.5.0').then(({mountShortcutSettings}) => {
     const dispose = mountShortcutSettings({speaker:$('speakerShortcut'),mic:$('micShortcut'),clearSpeaker:$('clearSpeakerShortcut'),clearMic:$('clearMicShortcut'),status:$('shortcutStatus')});
     window.addEventListener('pagehide', e => {if(!e.persisted)dispose()}, {once:true});
   }).catch(() => { $('shortcutStatus').textContent = '暂时无法加载快捷键设置，请刷新重试。'; });
-  import('/duet/assets/client/microphone.mjs?v=0.4.2').then(({mountMicrophoneSettings}) => {
+  import('/duet/assets/client/microphone.mjs?v=0.5.0').then(({mountMicrophoneSettings}) => {
     const dispose = mountMicrophoneSettings({select:$('microphoneDevice'),refresh:$('refreshMicrophones'),status:$('microphoneStatus')});
     window.addEventListener('pagehide', dispose, {once:true});
   }).catch(() => { $('microphoneStatus').textContent = '暂时无法加载麦克风设置，请刷新重试。'; });

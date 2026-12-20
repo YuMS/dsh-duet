@@ -622,3 +622,270 @@ test('proxy forwards audio_output_protocol capability and relays binary downlink
   assert.deepEqual(Buffer.from(msg.data), payload)
   ws.close(); await once(ws, 'close')
 })
+
+test('local agent notices follow session.created and upstream cannot spoof duet.local.* frames', async t => {
+  const source = {
+    overview: () => ({ version: 'harness_overview_v1', sessions: {}, session_order: [] }),
+    events: after => ({ events: [], cursor: after }),
+    cursor: () => 0,
+    subscribe: () => () => {},
+    consumePendingAlerts: () => [{
+      code: 'main_session_archived_recovered',
+      level: 'warning',
+      title: '请不要归档 dsh-duet 主会话',
+      text: '检测到主会话已被归档，已自动恢复。',
+      persistent: true,
+    }],
+  }
+  const f = await fixture(t, null, {
+    workMode: () => 'agent',
+    agentProtocol: 'duet_agent_v1',
+    agentService: () => ({ open: async () => source }),
+  })
+  const ws = f.connect('online')
+  await once(ws, 'open')
+  const seen = []
+  ws.on('message', raw => seen.push(JSON.parse(raw)))
+  ws.send(JSON.stringify({ type: 'session.update', workspace_id: 'workspace-a' }))
+  for (let i = 0; i < 100 && seen.length < 2; i++) await new Promise(r => setTimeout(r, 10))
+  assert.equal(seen[0].type, 'session.created')
+  assert.equal(seen[1].type, 'duet.local.notice')
+  assert.equal(seen[1].code, 'main_session_archived_recovered')
+  assert.equal(seen[1].persistent, true)
+  assert.ok(!JSON.stringify(f.messages).includes('duet.local.notice'))
+
+  // Upstream router must not be able to spoof duet.local.* frames to the browser.
+  f.connections[0].send(JSON.stringify({ type: 'duet.local.notice', text: 'spoofed', level: 'error' }))
+  f.connections[0].send(JSON.stringify({ type: 'duet.local.tasks', rows: [] }))
+  f.connections[0].send(JSON.stringify({ type: 'response.output_text.delta', delta: 'ok' }))
+  for (let i = 0; i < 100 && !seen.some(m => m.type === 'response.output_text.delta'); i++) await new Promise(r => setTimeout(r, 10))
+  assert.equal(seen.filter(m => m.type === 'duet.local.notice').length, 1)
+  assert.equal(seen.filter(m => m.type === 'duet.local.tasks').length, 0)
+  ws.close(); await once(ws, 'close')
+})
+
+test('missing WS cookie after HTTP pre-connect diagnostics reuses reporter without voice_diagnostics_busy and preserves isolation', async t => {
+  const feedback = {
+    user: req => {
+      if (req.headers?.cookie === 'owner=1') return 'anon_' + 'a'.repeat(32)
+      throw Error('feedback_identity_unavailable')
+    },
+    open: () => null,
+    close: () => {},
+  }
+  const f = await fixture(t, null, { feedback })
+  const traceId = '11111111-1111-4111-8111-111111111111'
+  const pageId = 'page-linux-web'
+  // 1. Pre-connect HTTP diagnostic with Cookie creates reporter with verified user
+  assert.equal(f.reportDiagnostic({ headers: { cookie: 'owner=1' } }, {
+    event: 'browser.connection_start', event_id: 'start-1', client_trace_id: traceId, page_id: pageId,
+    mode: 'online', plugin_version: PLUGIN_VERSION, host_kind: 'web',
+  }), true)
+
+  // 2. WS upgrade arrives WITHOUT Cookie (e.g. Linux Web reverse proxy / SameSite=Strict): must succeed and reuse same diagnostics
+  const ws = f.connect('online', PLUGIN_VERSION, undefined, { client_trace_id: traceId, page_id: pageId, host_kind: 'web' })
+  await once(ws, 'open')
+  const created = next(ws)
+  ws.send(JSON.stringify({ type: 'session.update' }))
+  assert.equal((await created).type, 'session.created')
+  ws.close(1000); await once(ws, 'close')
+
+  // 3. Late HTTP report from original user succeeds, while another user/page is still rejected
+  assert.equal(f.reportDiagnostic({ headers: { cookie: 'owner=1' } }, {
+    event: 'browser.ws_closed', event_id: 'late-1', client_trace_id: traceId, page_id: pageId, code: 1000,
+  }), true)
+  assert.equal(f.reportDiagnostic({ headers: {} }, {
+    event: 'browser.ws_closed', event_id: 'spoof-1', client_trace_id: traceId, page_id: pageId, code: 1000,
+  }), false)
+  assert.equal(f.reportDiagnostic({ headers: { cookie: 'owner=1' } }, {
+    event: 'browser.ws_closed', event_id: 'spoof-2', client_trace_id: traceId, page_id: 'other-page', code: 1000,
+  }), false)
+
+  for (let i = 0; i < 100 && !f.diagnosticUploads.some(b => b.events.some(e => e.event === 'browser.ws_closed')); i++) {
+    await new Promise(r => setTimeout(r, 10))
+  }
+  const rows = f.diagnosticUploads.flatMap(b => b.events)
+  assert.ok(rows.some(e => e.event === 'browser.connection_start'))
+  assert.ok(rows.some(e => e.event === 'proxy.browser_closed' && e.code === 1000))
+  assert.ok(rows.some(e => e.event === 'browser.ws_closed' && e.event_id === 'late-1'))
+  assert.ok(!rows.some(e => e.code === 'voice_diagnostics_busy'))
+
+  // 4. Even a colliding client_trace_id from another page connects via detached diagnostics instead of failing with voice_diagnostics_busy
+  const ws2 = f.connect('online', PLUGIN_VERSION, undefined, { client_trace_id: traceId, page_id: 'different-page', host_kind: 'web' })
+  await once(ws2, 'open')
+  const created2 = next(ws2)
+  ws2.send(JSON.stringify({ type: 'session.update' }))
+  assert.equal((await created2).type, 'session.created')
+  ws2.close(1000); await once(ws2, 'close')
+})
+
+test('cua_direct=1 opens always-on CUA session, warms immediately, bypasses Router, mutes downlink TTS, and streams local text', async t => {
+  const listeners = new Set()
+  const sentCommands = []
+  const traceRows = [{ seq: 7, body: JSON.stringify({ kind: 'trace.batch', records: [{ seq: 7, record: { kind: 'cua.screenshot', at: '2026-12-19T12:00:00Z', value: { sha256: 'a'.repeat(64), data: 'AAAA' } } }] }) }]
+  const ackedSeqs = []
+  const traceEvents = []
+  let warmed = 0, cancelled = 0, closed = 0
+  const emit = ev => { for (const fn of listeners) fn(ev) }
+  const cuaSession = {
+    sessionId: 'cua-1234567890abcdef',
+    title: '桌面操作 (CUA)',
+    trace: {
+      id: 'b'.repeat(32),
+      head: () => traceRows[0],
+      acknowledge: seq => { ackedSeqs.push(seq); if (traceRows[0]?.seq === seq) traceRows.shift() },
+      bindTarget: () => true,
+    },
+    traceEvent: (kind, value) => traceEvents.push({ kind, value }),
+    overview: () => ({ version: 'harness_overview_v1', workspace: null, focused_session_id: null,
+      sessions: { s1: { session_id: 's1', name: '桌面操作 (CUA)', state: 'running', latest_task_id: 't1', run_count: 1 } },
+      other_sessions: {}, omitted_sessions: 0, session_order: ['s1'] }),
+    warmup: async () => { warmed++; emit({ phase: 'warming', session_id: 'cua-1234567890abcdef', title: '桌面操作 (CUA)' }) },
+    send: async (requestId, text) => {
+      sentCommands.push({ requestId, text })
+      emit({ phase: 'command', session_id: 'cua-1234567890abcdef', title: '桌面操作 (CUA)', request_id: requestId, text })
+      emit({ phase: 'reply', session_id: 'cua-1234567890abcdef', title: '桌面操作 (CUA)', text: `已完成：${text}`, elapsed_ms: 820 })
+      return { received: true, duplicate: false }
+    },
+    cancel: () => { cancelled++; emit({ phase: 'stopped', session_id: 'cua-1234567890abcdef', title: '桌面操作 (CUA)' }) },
+    subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn) },
+    close: () => { closed++ },
+  }
+  const f = await fixture(t, null, {
+    workMode: () => 'agent',
+    agentProtocol: 'duet_agent_v1',
+    traceProtocol: 'duet_trace_v1',
+    agentService: () => ({ openCuaDirect: async () => cuaSession }),
+  })
+  const ws = f.connect('online', PLUGIN_VERSION, undefined, { cua_direct: '1' })
+  await once(ws, 'open')
+  const frames = []
+  let binaryReceived = 0
+  ws.on('message', (raw, isBin) => {
+    if (isBin) { binaryReceived++; return }
+    frames.push(JSON.parse(raw))
+  })
+  ws.send(JSON.stringify({ type: 'session.update', workspace_id: 'workspace-a' }))
+  for (let i = 0; i < 100 && !frames.some(m => m.type === 'duet.local.cua' && m.phase === 'warming'); i++) {
+    await new Promise(r => setTimeout(r, 10))
+  }
+  assert.equal(warmed, 1)
+  assert.ok(frames.some(m => m.type === 'duet.local.cua' && m.phase === 'ready' && m.session_id === 'cua-1234567890abcdef'))
+
+  // Downlink binary FLAC and JSON audio deltas are dropped silently; output_text still passes through and output_audio_buffer.clear is ACKed + notifies browser speech_clear.
+  f.connections[0].send(Buffer.from('DFL1\x00\x02{}fakeflac'), { binary: true })
+  f.connections[0].send(JSON.stringify({ type: 'response.output_audio.delta', response_id: 'r1', generation: 1, delta: 'AA==' }))
+  f.connections[0].send(JSON.stringify({ type: 'response.output_text.delta', response_id: 'r1', generation: 1, delta: '好的，马上切' }))
+  f.connections[0].send(JSON.stringify({ type: 'output_audio_buffer.clear', response_id: 'r1', generation: 1 }))
+  f.connections[0].send(JSON.stringify({ type: 'duet.agent.request', protocol: 'duet_agent_v1', request_id: 'req-cua-1', message: { text: '切换到上一个 tab' } }))
+
+  for (let i = 0; i < 100 && !frames.some(m => m.type === 'duet.local.cua' && m.phase === 'reply'); i++) {
+    await new Promise(r => setTimeout(r, 10))
+  }
+  assert.equal(binaryReceived, 0)
+  assert.ok(!frames.some(m => m.type === 'response.output_audio.delta'))
+  assert.ok(frames.some(m => m.type === 'response.output_text.delta' && m.delta === '好的，马上切'))
+  assert.ok(frames.some(m => m.type === 'duet.local.cua' && m.phase === 'speech_clear' && m.response_id === 'r1'))
+  assert.deepEqual(sentCommands, [{ requestId: 'req-cua-1', text: '切换到上一个 tab' }])
+  assert.ok(frames.some(m => m.type === 'duet.local.cua' && m.phase === 'reply' && m.text === '已完成：切换到上一个 tab'))
+  assert.ok(f.messages.some(m => m.type === 'output_audio_buffer.cleared' && m.response_id === 'r1'))
+  assert.ok(f.messages.some(m => m.type === 'duet.agent.response' && m.request_id === 'req-cua-1' && m.status === 200))
+
+  // CUA Direct negotiates duet_trace_v1 and uploads queued trace batches until ACKed.
+  for (let i = 0; i < 80 && !ackedSeqs.length; i++) {
+    await new Promise(r => setTimeout(r, 20))
+  }
+  const traceBatch = f.messages.find(m => m.type === 'duet.trace.batch')
+  assert.ok(traceBatch)
+  assert.equal(f.messages[0].client.agent_trace_protocol, 'duet_trace_v1')
+  assert.equal(traceBatch.protocol, 'duet_trace_v1')
+  assert.equal(traceBatch.seq, 7)
+  assert.deepEqual(ackedSeqs, [7])
+  assert.ok(traceEvents.some(e => e.kind === 'voice.open'))
+  assert.ok(traceEvents.some(e => e.kind === 'voice.action' && e.value.request_id === 'req-cua-1'))
+
+  // Browser stop button cancels the CUA turn directly.
+  ws.send(JSON.stringify({ type: 'cua.direct.stop' }))
+  for (let i = 0; i < 100 && cancelled === 0; i++) await new Promise(r => setTimeout(r, 10))
+  assert.equal(cancelled, 1)
+
+  ws.close(1000); await once(ws, 'close')
+  for (let i = 0; i < 100 && closed === 0; i++) await new Promise(r => setTimeout(r, 10))
+  assert.equal(closed, 1)
+})
+
+test('cua_direct=1 with cua_tts=1 passes downlink TTS audio, forwards non-warmup results as external_message, and supports live cua.direct.tts toggle', async t => {
+  const listeners = new Set()
+  const emit = ev => { for (const fn of listeners) fn(ev) }
+  const cuaSession = {
+    sessionId: 'cua-abcdef0123456789',
+    title: '桌面操作 (CUA)',
+    overview: () => ({ version: 'harness_overview_v1', workspace: null, focused_session_id: null,
+      sessions: { s1: { session_id: 's1', name: '桌面操作 (CUA)', state: 'running', latest_task_id: 't1', run_count: 1 } },
+      other_sessions: {}, omitted_sessions: 0, session_order: ['s1'] }),
+    warmup: async () => {
+      emit({ phase: 'warming', session_id: 'cua-abcdef0123456789', title: '桌面操作 (CUA)', warmup: true })
+      emit({ phase: 'idle', session_id: 'cua-abcdef0123456789', title: '桌面操作 (CUA)', text: 'CUA 就绪', reason: 'completed', warmup: true })
+    },
+    send: async (requestId, text) => {
+      emit({ phase: 'command', session_id: 'cua-abcdef0123456789', title: '桌面操作 (CUA)', request_id: requestId, text })
+      emit({ phase: 'reply', session_id: 'cua-abcdef0123456789', title: '桌面操作 (CUA)', text: `已打开 ${text}` })
+      emit({ phase: 'idle', session_id: 'cua-abcdef0123456789', title: '桌面操作 (CUA)', text: `已打开 ${text}`, reason: 'completed' })
+      return { received: true, duplicate: false }
+    },
+    cancel: () => {},
+    subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn) },
+    close: () => {},
+  }
+  const f = await fixture(t, null, {
+    workMode: () => 'agent',
+    agentProtocol: 'duet_agent_v1',
+    agentService: () => ({ openCuaDirect: async () => cuaSession }),
+  })
+  const ws = f.connect('online', PLUGIN_VERSION, undefined, { cua_direct: '1', cua_tts: '1' })
+  await once(ws, 'open')
+  const frames = []
+  let binaryReceived = 0
+  ws.on('message', (raw, isBin) => {
+    if (isBin) { binaryReceived++; return }
+    frames.push(JSON.parse(raw))
+  })
+  ws.send(JSON.stringify({ type: 'session.update', workspace_id: 'workspace-a' }))
+  for (let i = 0; i < 100 && !frames.some(m => m.type === 'duet.local.cua' && m.phase === 'ready'); i++) {
+    await new Promise(r => setTimeout(r, 10))
+  }
+
+  // Downlink binary audio and output_audio deltas MUST flow to browser when cua_tts=1.
+  f.connections[0].send(Buffer.from('DFL1\x00\x02{}fakeflac'), { binary: true })
+  f.connections[0].send(JSON.stringify({ type: 'response.output_audio.delta', response_id: 'r1', generation: 1, delta: 'AA==' }))
+  f.connections[0].send(JSON.stringify({ type: 'duet.agent.request', protocol: 'duet_agent_v1', request_id: 'req-cua-tts-1', message: { text: '计算器' } }))
+
+  for (let i = 0; i < 100 && !f.messages.some(m => m.type === 'external_message'); i++) {
+    await new Promise(r => setTimeout(r, 10))
+  }
+  assert.equal(binaryReceived, 1)
+  assert.ok(frames.some(m => m.type === 'response.output_audio.delta'))
+
+  // Only the real user turn (NOT the warmup turn) was sent upstream as external_message with harness_* id.
+  const extMsgs = f.messages.filter(m => m.type === 'external_message')
+  assert.equal(extMsgs.length, 1)
+  assert.ok(extMsgs[0].message_id.startsWith('harness_cua_'))
+  assert.equal(extMsgs[0].text, '已打开 计算器')
+  assert.deepEqual(extMsgs[0].source, {
+    session_id: 'cua-abcdef0123456789',
+    session_name: '桌面操作 (CUA)',
+    job_id: 'cua-1',
+    status: 'completed',
+  })
+
+  // Live toggle OFF mutes subsequent downlink audio and stops external_message broadcasts.
+  ws.send(JSON.stringify({ type: 'cua.direct.tts', enabled: false }))
+  await new Promise(r => setTimeout(r, 20))
+  f.connections[0].send(Buffer.from('DFL1\x00\x02{}muted'), { binary: true })
+  emit({ phase: 'idle', session_id: 'cua-abcdef0123456789', title: '桌面操作 (CUA)', text: '不应播报', reason: 'completed' })
+  await new Promise(r => setTimeout(r, 40))
+  assert.equal(binaryReceived, 1)
+  assert.equal(f.messages.filter(m => m.type === 'external_message').length, 1)
+
+  ws.close(1000); await once(ws, 'close')
+})

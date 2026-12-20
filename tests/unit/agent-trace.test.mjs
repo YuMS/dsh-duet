@@ -36,3 +36,19 @@ test('pending traces cannot be silently redirected to a different service',async
   f.sender.target=()=> 'wss://other.test';f.sender.offer(TRACE_PROTOCOL)
   await f.sender.flush();assert.equal(f.sent.length,0);f.sender.close()
 })
+test('poll respects minimum spacing across parts and ACK resets retry backoff',async()=>{
+  const text=JSON.stringify({text:'测'.repeat(12000)}),f=fixture(text)
+  f.sender.offer(TRACE_PROTOCOL)
+  f.clock(1000);await f.sender.flush();assert.equal(f.sent.length,1)
+  // Server requests backoff -> retryMs becomes 10000 and flush waits until cooldown expires
+  f.sender.handle({type:'duet.trace.retry',protocol:TRACE_PROTOCOL,retry_after_ms:10000})
+  f.clock(6000);await f.sender.flush();assert.equal(f.sent.length,1)
+  // ACK arrives on first part -> retryMs resets and poll before minSpacingMs defers via nextTimer instead of racing
+  f.clock(1020);f.ack(f.sent[0])
+  assert.equal(f.sender.retryMs,0)
+  f.clock(1050);f.sender.poll();assert.equal(f.sent.length,1)
+  // After cooldown passes, flush sends next part and retry timeout returns to default 5000ms
+  f.clock(1140);await f.sender.flush();assert.equal(f.sent.length,2)
+  f.clock(6200);await f.sender.flush();assert.equal(f.sent.length,3)
+  f.sender.close()
+})

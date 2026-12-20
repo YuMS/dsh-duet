@@ -149,3 +149,73 @@ test('wake engine distinguishes wake_audio_backlog, wake_worker_error, and propa
   assert.deepEqual(errs3, [{ message: 'wake_stream_initialization_failed', name: 'RangeError' }])
   e3.dispose()
 })
+
+test('wake engine falls back to Blob worker on init load failure and reports structured HTTP / script errors', async () => {
+  // 1. Direct URL worker fires plain load Event -> fetch returns 200 -> Blob fallback succeeds and revokes URL
+  const urls = [], revoked = [], errs = []
+  let attempts = 0
+  const e1 = new LocalWakeEngine({
+    workerURL: new URL('http://fixture.test/duet/assets/client/wake-worker.js'),
+    assetBase: new URL('http://fixture.test/duet/wake/'),
+    modelBase: new URL('http://fixture.test/duet/wake/model/'),
+    modelFiles: fakeFiles,
+    createWorker: url => {
+      urls.push(String(url))
+      attempts++
+      if (attempts === 1) {
+        return {
+          postMessage() { queueMicrotask(() => this.onerror?.({ type: 'error' })) },
+          terminate() {},
+        }
+      }
+      return new FakeWorker()
+    },
+    fetchWorkerScript: async () => ({ ok: true, status: 200, text: async () => '/* worker */' }),
+    createObjectURL: () => 'blob:http://fixture.test/fake-1',
+    revokeObjectURL: u => revoked.push(u),
+    onError: err => errs.push(err),
+  })
+  await e1.start({ keyword: 'duet', threshold: 0.25 })
+  assert.deepEqual(urls, ['http://fixture.test/duet/assets/client/wake-worker.js', 'blob:http://fixture.test/fake-1'])
+  assert.deepEqual(revoked, ['blob:http://fixture.test/fake-1'])
+  assert.deepEqual(errs, [])
+  e1.dispose()
+
+  // 2. Direct URL worker fails and fetch returns 404 -> wake_worker_http_error with status 404
+  const e2 = new LocalWakeEngine({
+    workerURL: new URL('http://fixture.test/duet/assets/client/wake-worker.js'),
+    assetBase: new URL('http://fixture.test/duet/wake/'),
+    modelBase: new URL('http://fixture.test/duet/wake/model/'),
+    modelFiles: fakeFiles,
+    createWorker: () => ({
+      postMessage() { queueMicrotask(() => this.onerror?.({ type: 'error' })) },
+      terminate() {},
+    }),
+    fetchWorkerScript: async () => ({ ok: false, status: 404, text: async () => 'not found' }),
+  })
+  let caught2
+  try { await e2.prepare({ keyword: 'duet', threshold: 0.25 }) } catch (err) { caught2 = err }
+  assert.equal(caught2?.message, 'wake_worker_http_error')
+  assert.equal(caught2?.wakeDetails?.status, 404)
+  e2.dispose()
+
+  // 3. Inner JS ErrorEvent -> wake_worker_script_error immediately without Blob fallback
+  let fetched3 = 0
+  const e3 = new LocalWakeEngine({
+    workerURL: new URL('http://fixture.test/duet/assets/client/wake-worker.js'),
+    assetBase: new URL('http://fixture.test/duet/wake/'),
+    modelBase: new URL('http://fixture.test/duet/wake/model/'),
+    modelFiles: fakeFiles,
+    createWorker: () => ({
+      postMessage() { queueMicrotask(() => this.onerror?.({ error: new SyntaxError('bad syntax') })) },
+      terminate() {},
+    }),
+    fetchWorkerScript: async () => { fetched3++; return { ok: true, status: 200, text: async () => '' } },
+  })
+  let caught3
+  try { await e3.prepare({ keyword: 'duet', threshold: 0.25 }) } catch (err) { caught3 = err }
+  assert.equal(caught3?.message, 'wake_worker_script_error')
+  assert.equal(caught3?.name, 'SyntaxError')
+  assert.equal(fetched3, 0)
+  e3.dispose()
+})

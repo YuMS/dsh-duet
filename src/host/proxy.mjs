@@ -1,6 +1,7 @@
 import { requestRejection } from './auth.mjs'
 /** Same-origin voice relay; endpoint and compatibility policy belong to the DSH host. */
 import { createRequire } from 'node:module'
+import { randomUUID } from 'node:crypto'
 import { DuetTrace } from './trace.mjs'
 import { ConnectionDiagnostics, acquireHostDiagnostics } from './diagnostics.mjs'
 import { DIAGNOSTICS_PROTOCOL, diagnosticPayload, diagnosticFailure, isConnectionFailure } from '../shared/diagnostics.mjs'
@@ -12,13 +13,14 @@ import {VOICE_PROTOCOL} from '../shared/identity.mjs'
 import { broadcastText } from '../shared/result-notification.mjs'
 import { sessionLabel } from '../shared/catalog.mjs'
 import { normalizeNickname } from '../shared/nickname.mjs'
-import { AgentConnection } from './agent-connection.mjs'
+import { AgentConnection, AGENT_PROTOCOL, overviewDelta } from './agent-connection.mjs'
+import { AgentTraceSender } from './agent-trace.mjs'
 import { workModeIssue } from '../shared/work-mode.mjs'
 import { DEFAULT_DUET_URL, publicServiceAuthorization } from './service-defaults.mjs'
 export { DEFAULT_DUET_URL } from './service-defaults.mjs'
 const require = createRequire(import.meta.url)
 
-export function compatibleVersion(version, min = '0.1.0', maxExclusive = '0.5.0') {
+export function compatibleVersion(version, min = '0.1.0', maxExclusive = '0.6.0') {
   const parse = v => /^\d+\.\d+\.\d+$/.test(v || '') ? v.split('.').map(Number) : null
   const compare = (a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]
   const v = parse(version), low = parse(min), high = parse(maxExclusive)
@@ -32,7 +34,7 @@ export function duetConfig(env = process.env) {
   }
   return {
     min_version: duetEnv('MIN_VERSION', env) || '0.1.0',
-    max_version_exclusive: duetEnv('MAX_VERSION_EXCLUSIVE', env) || '0.5.0',
+    max_version_exclusive: duetEnv('MAX_VERSION_EXCLUSIVE', env) || '0.6.0',
     control_transport: duetEnv('CONTROL_TRANSPORT', env) || 'client_rpc_v1',
     authorization: publicServiceAuthorization(endpoints),
     endpoints,
@@ -70,7 +72,25 @@ export function registerDuetProxy(ctx, config = duetConfig(), feedback = null, c
     acquireHostDiagnostics(ctx.webServer, config.diagnosticOptions)
   const reporterFor = (metadata, user, connected = false) => {
     const existing = reporters.get(metadata.client_trace_id)
-    if (existing) return existing.page_id === metadata.page_id && existing.user === user ? existing : null
+    if (existing) {
+      if (existing.page_id === metadata.page_id) {
+        if (existing.user === user) return existing
+        // Same page, owner-authenticated WS upgrade lacked Cookie (e.g. reverse proxy / SameSite=Strict):
+        // reuse the existing reporter while preserving its verified HTTP user for late keepalive reports.
+        if (connected && (!user || !existing.user)) {
+          if (!existing.user && user) existing.user = user
+          return existing
+        }
+      }
+      if (!connected) return null
+      // Never block voice admission or poison an unrelated reporter on trace ID collision.
+      const detached = new ConnectionDiagnostics({client_trace_id:metadata.client_trace_id,
+        page_id:metadata.page_id, plugin_version:metadata.version, host_version:PLUGIN_VERSION,
+        client_os:metadata.client_os, host_os:metadata.host_os, host_kind:metadata.host_kind,
+        dsh_version:metadata.dsh_version, mode:metadata.mode},diagnosticOutbox.fetcher,diagnosticOutbox)
+      detached.arm(config,config.endpoints[metadata.mode])
+      return {diagnostics:detached,page_id:metadata.page_id,user,detached:true}
+    }
     if (reporters.size >= 128 && !connected) return null
     const diagnostics = new ConnectionDiagnostics({client_trace_id:metadata.client_trace_id,
       page_id:metadata.page_id, plugin_version:metadata.version, host_version:PLUGIN_VERSION,
@@ -121,6 +141,25 @@ export function registerDuetProxy(ctx, config = duetConfig(), feedback = null, c
         let terminal = false
         let sleeping = false
         let sleepProtocol = false
+        const mode = params.get('mode')
+        const cuaDirect = mode === 'online' && params.get('cua_direct') === '1'
+        let cuaTts = cuaDirect && params.get('cua_tts') === '1'
+        let cuaBroadcastSeq = 0
+        const useAgentProtocol = agentMode || cuaDirect
+        let cuaSession = null, cuaStop = null, cuaReady = false, cuaOverview = null, cuaTraceSender = null
+        const sendCuaFrame = frame => {
+          trace.event('cua.local', frame)
+          if (!terminal && front.readyState === WebSocket.OPEN) {
+            front.send(JSON.stringify({ type: 'duet.local.cua', ...frame }))
+          }
+        }
+        const closeCua = () => {
+          if (cuaReady) cuaSession?.traceEvent?.('voice.close', { mode: 'cua_direct', session_id: cuaSession?.sessionId })
+          cuaTraceSender?.close(); cuaTraceSender = null
+          cuaStop?.(); cuaStop = null
+          cuaSession?.close(); cuaSession = null
+          cuaReady = false; cuaOverview = null
+        }
         const fail = (code, phase = 'opening') => {
           if (terminal) return
           terminal = true
@@ -131,13 +170,13 @@ export function registerDuetProxy(ctx, config = duetConfig(), feedback = null, c
           front.close(code === 'capacity_exhausted' ? 1013 : 1008)
           back?.close()
           agentConnection?.close()
+          closeCua()
         }
-        const mode = params.get('mode')
         let anonymousUserId
         try{anonymousUserId=feedback?.user(req)}catch{ /* Identity is optional, not admission. */ }
-        const clientMetadata={...sessionMetadata(params,['online','tts_only'].includes(mode)?mode:'online',anonymousUserId),work_mode:agentMode?'agent':'direct',
-          ...(agentMode?{agent_trace_protocol:'duet_trace_v1'}:{}),
-          work_protocol:agentMode?'duet_agent_v1':'harness_direct_v1'}
+        const clientMetadata={...sessionMetadata(params,['online','tts_only'].includes(mode)?mode:'online',anonymousUserId),work_mode:useAgentProtocol?'agent':'direct',
+          ...(useAgentProtocol?{agent_trace_protocol:'duet_trace_v1'}:{}),
+          work_protocol:useAgentProtocol?'duet_agent_v1':'harness_direct_v1'}
         const reporter = reporterFor(clientMetadata,anonymousUserId,true)
         if (!reporter) { fail('voice_diagnostics_busy'); return }
         reporter.connected = true
@@ -149,7 +188,8 @@ export function registerDuetProxy(ctx, config = duetConfig(), feedback = null, c
         trace.event('session.metadata',clientMetadata)
         if (!compatibleVersion(params.get('plugin_version'), config.min_version, config.max_version_exclusive)) { fail('plugin_upgrade_required'); return }
         if (!['online', 'tts_only'].includes(mode)) { fail('invalid_voice_mode'); return }
-        if(policy) {
+        if (cuaDirect && policy?.work_mode_policy === 'direct_only') { fail('agent_mode_disabled'); return }
+        if(policy && !cuaDirect) {
           const issue=workModeIssue(policy)
           if(issue){fail(issue);return}
         }
@@ -158,7 +198,7 @@ export function registerDuetProxy(ctx, config = duetConfig(), feedback = null, c
         front.on('close', () => connections.delete(front))
         const target = config.endpoints[mode]
         if (!target) { fail('voice_mode_unavailable'); return }
-        const clientRPC = !agentMode && mode === 'online' && config.control_transport === 'client_rpc_v1'
+        const clientRPC = !useAgentProtocol && mode === 'online' && config.control_transport === 'client_rpc_v1'
         const rpcRequests = new Map()
         const pending = []
         const startup = setTimeout(() => fail('voice_start_timeout'), 20000)
@@ -236,12 +276,64 @@ export function registerDuetProxy(ctx, config = duetConfig(), feedback = null, c
                 duet_nickname: nickname,
                 io_mode:mode === 'tts_only'?'external_only':'online',
                 ...(sleepProtocol && idleSleepMs !== undefined ? { idle_sleep_ms: idleSleepMs } : {}),
-                ...(agentMode?{work_mode:'agent',work_protocol:'duet_agent_v1'}:{}),
+                ...(useAgentProtocol?{work_mode:'agent',work_protocol:'duet_agent_v1'}:{}),
                 ...(clientRPC ? { harness: { transport: 'client_rpc_v1' } } : {}),
                 audio: { input: { format: { type: 'audio/pcm', rate: 16000 } } },
                 debug: { enabled: false, slot_grid: false },
               } }
-              if (agentMode) {
+              if (cuaDirect) {
+                const service = config.agentService?.()
+                if (!service?.openCuaDirect) { fail('duet_agent_unavailable', 'agent_prepare'); return }
+                const workspaceId = policy?.agent_options?.workspace_id ?? message.workspace_id ?? ctx.workspaceRegistry?.list?.()[0]?.id
+                const refreshCuaState = () => {
+                  if (!cuaReady || !cuaSession || !cuaOverview || terminal) return
+                  const next = structuredClone(cuaSession.overview())
+                  const delta = overviewDelta(cuaOverview, next)
+                  if (Object.keys(delta.set).length || delta.unset.length) {
+                    forward(JSON.stringify({ type: 'duet.agent.state', protocol: AGENT_PROTOCOL, delta }))
+                  }
+                  cuaOverview = next
+                }
+                void service.openCuaDirect(workspaceId, policy?.agent_options).then(session => {
+                  if (terminal || front.readyState !== WebSocket.OPEN) { session.close(); return }
+                  cuaSession = session
+                  cuaOverview = structuredClone(session.overview())
+                  if (session.trace) {
+                    cuaTraceSender = new AgentTraceSender(session.trace, msg => forward(JSON.stringify(msg)), {
+                      target: () => new URL(target).origin,
+                      canSend: () => !terminal && back?.readyState === WebSocket.OPEN && back.bufferedAmount < 16 * 1024 && pending.length === 0,
+                    })
+                  }
+                  cuaStop = session.subscribe(ev => {
+                    sendCuaFrame(ev)
+                    if (['command', 'reply', 'idle', 'error', 'stopped'].includes(ev.phase)) refreshCuaState()
+                    if (cuaReady && cuaTts && !terminal && !ev.warmup
+                        && ((ev.phase === 'idle' && ev.reason !== 'aborted') || ev.phase === 'error')
+                        && typeof ev.text === 'string' && ev.text.trim()) {
+                      const status = ev.phase === 'error' ? 'failed' : 'completed'
+                      const text = broadcastText(ev.text.trim())
+                      if (text) {
+                        cuaBroadcastSeq += 1
+                        const notification = externalWithState({
+                          type: 'external_message',
+                          message_id: `harness_cua_${randomUUID()}`,
+                          text,
+                          source: {
+                            session_id: session.sessionId,
+                            session_name: sessionLabel(session.title, session.sessionId),
+                            job_id: `cua-${cuaBroadcastSeq}`,
+                            status,
+                          },
+                        }, state)
+                        forward(JSON.stringify(notification))
+                      }
+                    }
+                  })
+                  forward(JSON.stringify({ ...update,
+                    session: { ...update.session, task_mode: 'duplex_no_tts_agent',
+                      agent: { protocol: AGENT_PROTOCOL, overview: cuaOverview } } }))
+                }).catch(error => fail(error.message, 'agent_prepare'))
+              } else if (agentMode) {
                 agentConnection = new AgentConnection(config.agentService?.(), message => forward(JSON.stringify(message)),
                   frame=>{if(!terminal && front.readyState===WebSocket.OPEN)front.send(JSON.stringify(frame))},
                   {target:()=>new URL(target).origin,
@@ -309,6 +401,14 @@ export function registerDuetProxy(ctx, config = duetConfig(), feedback = null, c
               }
               forward(JSON.stringify({ type: 'session.wake', wake_id: message.wake_id, reason: message.reason,
                 ...(wakeContext ? { wake_context: wakeContext } : {}) }))
+            } else if (message.type === 'cua.direct.stop') {
+              if (!cuaDirect) throw new Error('unsupported_voice_event')
+              cuaSession?.cancel()
+              return
+            } else if (message.type === 'cua.direct.tts') {
+              if (!cuaDirect || typeof message.enabled !== 'boolean') throw new Error('unsupported_voice_event')
+              cuaTts = message.enabled
+              return
             } else if (['output_audio_buffer.playback_progress', 'output_audio_buffer.cleared', 'session.close'].includes(message.type)) {
               forward(raw.toString())
             } else throw new Error('unsupported_voice_event')
@@ -328,6 +428,7 @@ export function registerDuetProxy(ctx, config = duetConfig(), feedback = null, c
         diagnostics.arm(selectedConfig,selected.route.url)
         trace.event('endpoint.selected', connectionRoute)
         back.on('message', (data, binary) => {
+          if (terminal) return
           if (!binary) {
             try {
               const offer = JSON.parse(data.toString())
@@ -359,11 +460,60 @@ export function registerDuetProxy(ctx, config = duetConfig(), feedback = null, c
             } catch { /* Other frames follow normal validation. */ }
           }
           trace.frame('upstream.receive', data, binary)
+          if (cuaDirect && !cuaTts && binary) return // Silent text-only CUA mode drops downlink TTS audio frames.
           if (!binary) {
             try {
               const event = JSON.parse(data.toString())
-              if(event.type==='duet.local.tasks')return // local native navigation is never server-directed
-              if(event.type?.startsWith('duet.trace.')){agentConnection?.handle(event);return}
+              if(event.type?.startsWith('duet.local.'))return // local native UI frames are never server-directed
+              if(event.type?.startsWith('duet.trace.')){agentConnection?.handle(event);cuaTraceSender?.handle(event);return}
+              if (cuaDirect) {
+                if (!cuaTts) {
+                  if (event.type === 'response.output_audio.delta' || event.type === 'response.output_audio.done') return
+                  if (event.type === 'output_audio_buffer.clear') {
+                    sendCuaFrame({ phase: 'speech_clear', response_id: event.response_id, generation: event.generation })
+                    forward(JSON.stringify({ type: 'output_audio_buffer.cleared', response_id: event.response_id,
+                      generation: event.generation, played_samples: 0, audio_stop_protocol: 'audio_stop_candidates_v1',
+                      selected_stop_sample: null, stop_reason: 'immediate_fallback' }))
+                    return
+                  }
+                }
+                if (event.type?.startsWith('duet.agent.')) {
+                  if (!cuaReady || !cuaSession || event.protocol !== AGENT_PROTOCOL) { fail('invalid_duet_agent_event'); return }
+                  if (event.type === 'duet.agent.ack') return
+                  if (event.type === 'duet.agent.refresh') {
+                    const next = structuredClone(cuaSession.overview())
+                    const delta = overviewDelta(cuaOverview || {}, next)
+                    if (Object.keys(delta.set).length || delta.unset.length) {
+                      forward(JSON.stringify({ type: 'duet.agent.state', protocol: AGENT_PROTOCOL, delta }))
+                    }
+                    cuaOverview = next
+                    return
+                  }
+                  if (event.type === 'duet.agent.request') {
+                    const { request_id, message } = event
+                    if (typeof request_id !== 'string' || !/^[A-Za-z0-9_.:-]{1,256}$/.test(request_id)) { fail('invalid_agent_request_id'); return }
+                    const text = typeof message?.text === 'string' ? message.text.trim() : ''
+                    if (!text || text.length > 16000) {
+                      const errBody = { error_code: 'invalid_agent_message' }
+                      cuaSession.traceEvent?.('voice.receipt', { request_id, status: 400, body: errBody })
+                      forward(JSON.stringify({ type: 'duet.agent.response', protocol: AGENT_PROTOCOL, request_id, status: 400, body: errBody }))
+                      return
+                    }
+                    cuaSession.traceEvent?.('voice.action', { request_id, message: { text } })
+                    void cuaSession.send(request_id, text).then(body => {
+                      const respBody = { protocol: AGENT_PROTOCOL, request_id, ...body }
+                      cuaSession?.traceEvent?.('voice.receipt', { request_id, status: 200, body: respBody })
+                      if (!terminal) forward(JSON.stringify({ type: 'duet.agent.response', protocol: AGENT_PROTOCOL, request_id, status: 200, body: respBody }))
+                    }).catch(error => {
+                      const errBody = { error_code: error?.message || 'agent_delivery_unconfirmed' }
+                      cuaSession?.traceEvent?.('voice.receipt', { request_id, status: 503, body: errBody })
+                      if (!terminal) forward(JSON.stringify({ type: 'duet.agent.response', protocol: AGENT_PROTOCOL, request_id, status: 503, body: errBody }))
+                    })
+                    return
+                  }
+                  fail('unsupported_duet_agent_event'); return
+                }
+              }
               if (mode === 'online' && event.type === 'session.sleep') {
                 sleeping = true
                 trace.event('proxy.sleep', { reason: event.reason, idle_ms: event.idle_ms })
@@ -384,23 +534,35 @@ export function registerDuetProxy(ctx, config = duetConfig(), feedback = null, c
               }
               if (event.type === 'session.created') {
                 diagnostics.metadata.voice_session_id = event.session?.id
-                if(event.session?.config?.work_mode && event.session.config.work_mode !== (agentMode?'agent':'direct')) {
+                if(event.session?.config?.work_mode && event.session.config.work_mode !== (useAgentProtocol?'agent':'direct')) {
                   fail('work_mode_protocol_mismatch'); return
                 }
-                if (agentMode) {
-                  try { agentConnection.offer(event) } catch(error) { fail(error.message); return }
+                if (useAgentProtocol && event.session?.config?.agent_protocol !== AGENT_PROTOCOL) {
+                  fail('duet_agent_backend_upgrade_required'); return
                 }
                 if (!diagnostics.target) { fail('voice_server_upgrade_required'); return }
                 if (clientRPC && event.harness_sync?.protocol === 'harness_sync_v1') resultPushConnection = event.harness_sync.connection_id
                 hintReporting=event.connection_hint_reporting===true
                 if (clientRPC && event.session?.config?.harness_control_transport !== 'client_rpc_v1') { fail('harness_rpc_backend_upgrade_required'); return }
-                if (!agentMode && mode === 'tts_only' && event.session?.config?.external_message_protocol !== 'harness_result_v2') { fail('harness_result_backend_upgrade_required'); return }
+                if (!useAgentProtocol && mode === 'tts_only' && event.session?.config?.external_message_protocol !== 'harness_result_v2') { fail('harness_result_backend_upgrade_required'); return }
                 const connection = connections.get(front)
                 if (connection) connection.ready = true
                 clearTimeout(startup)
                 if(!feedbackTicket)feedbackTicket=feedback?.open(req,event.session?.id,mode,selectedConfig)
                 data=JSON.stringify({...event, connection_route: connectionRoute,
                   ...(feedbackTicket?{feedback_session_ticket:feedbackTicket}:{})})
+                if (front.readyState === WebSocket.OPEN) front.send(data, { binary })
+                if (cuaDirect) {
+                  cuaReady = true
+                  cuaTraceSender?.offer(event.session?.config?.agent_trace_protocol)
+                  cuaSession.traceEvent?.('voice.open', { voice_session_id: event.session?.id, mode: 'cua_direct', session_id: cuaSession.sessionId, title: cuaSession.title })
+                  cuaSession.traceEvent?.('journal', { session_id: cuaSession.sessionId, event: { type: 'session/title', data: { title: cuaSession.title } } })
+                  sendCuaFrame({ phase: 'ready', session_id: cuaSession.sessionId, title: cuaSession.title })
+                  void cuaSession.warmup()
+                } else if (agentMode) {
+                  try { agentConnection.offer(event) } catch(error) { fail(error.message); return }
+                }
+                return
               }
             } catch { /* Upstream framing is passed through. */ }
           }
@@ -427,10 +589,12 @@ export function registerDuetProxy(ctx, config = duetConfig(), feedback = null, c
         })
         front.on('error', error => { trace.event('browser.error', { message: error.message }); opening.abort(); back?.close() })
         front.on('close', (code, reason) => {
+          terminal = true
           diagnostics.add({event:'proxy.browser_closed',code})
           trace.event('rpc.pending_at_close', { request_ids: [...rpcRequests.keys()] })
           opening.abort(); clearTimeout(startup); back?.close(1000, 'duet_browser_closed')
           agentConnection?.close()
+          closeCua()
           const timer = setTimeout(() => back?.terminate(), 1000)
           timer.unref()
         })
@@ -455,7 +619,11 @@ export function registerDuetProxy(ctx, config = duetConfig(), feedback = null, c
       entry=reporterFor(sessionMetadata(params,safe.mode,user),user)
     }
     if (!entry || entry.page_id !== row.page_id) return false
-    if (entry.user && feedback?.user(req) !== entry.user) return false
+    if (entry.user) {
+      let reqUser
+      try { reqUser = feedback?.user(req) } catch { return false }
+      if (reqUser !== entry.user) return false
+    }
     return entry.diagnostics.add(row)
   }
   dispose.closeConnections = code => {
