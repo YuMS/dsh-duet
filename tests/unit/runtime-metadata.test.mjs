@@ -32,3 +32,17 @@ test('Desktop resolves the CLI in its own bundled runtime, not the plugin depend
   assert.equal(runningDshVersion('entry',io,'/desktop/runtime'),'0.2.2-rc.5')
   assert.equal(runningDshVersion('entry',io,'/missing'),'')
 })
+test('Desktop bundled CLI falls back to sibling @deepseek-ai/dsh when argv[2] is a subcommand',()=>{
+  const io={realpathSync:()=>'/app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js',readFileSync:path=>{
+    const p=path.replaceAll('\\','/')
+    if (p === '/app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host/package.json') {
+      return '{"name":"@deepseek-ai/dsh-desktop-host","version":"0.4.0-rc.1"}'
+    }
+    if (p === '/app.asar/dsh/node_modules/@deepseek-ai/dsh/package.json') {
+      return '{"name":"@deepseek-ai/dsh","version":"0.4.0-rc.1"}'
+    }
+    throw Error('missing')
+  }}
+  assert.equal(runningDshVersion('cli',io,'web'),'0.4.0-rc.1')
+  assert.equal(runningDshVersion('cli',io,undefined),'0.4.0-rc.1')
+})

@@ -186,13 +186,29 @@ import { registerSyncFeed } from './sync-feed.mjs'
 
 export function apply(ctx, options = {}) {
   let creatingWorkspace
+  const workspacePath = workspace => {
+    if (typeof workspace?.path === 'string' && workspace.path) return workspace.path
+    const envId = workspace?.defaultEnvironmentId
+    if (typeof envId === 'string' && envId) {
+      const envs = ctx.workspaceRegistry?.environments
+      if (typeof envs?.mainDirectory === 'function') {
+        try {
+          const dir = envs.mainDirectory(envId)
+          if (typeof dir === 'string' && dir) return dir
+        } catch {}
+      }
+      const first = envs?.get?.(envId)?.resources?.[0]?.path
+      if (typeof first === 'string' && first) return first
+    }
+    return ''
+  }
   const dedicatedDir=()=>join(homedir(),'DSH-workspaces','dsh-duet')
   async function registeredDedicated(rows){
     // Runtime and task history use the canonical directory as their identity.
     for(const name of ['dsh-duet','duet']){
       const dir=join(homedir(),'DSH-workspaces',name)
       const canonical=await realpath(dir).catch(()=>dir)
-      const row=rows.find(w=>w.path===canonical)
+      const row=rows.find(w=>workspacePath(w)===canonical)
       if(row)return row
     }
   }
@@ -1007,7 +1023,7 @@ export function apply(ctx, options = {}) {
       const models = await readModelCatalog(ctx)
       const rows=ctx.workspaceRegistry.list()
       sendJson(res, 200, {dedicated_workspace_id:(await registeredDedicated(rows))?.id??null,
-        workspaces:rows.map(w=>({id:w.id,path:w.path,name:w.title||w.name})),
+        workspaces:rows.map(w=>({id:w.id,path:workspacePath(w),name:w.title||w.name})),
         models:{default:models.default,groups:models.groups}})
       return
     }

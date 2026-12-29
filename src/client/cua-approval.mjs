@@ -1,7 +1,7 @@
 /** Floating prompt for DSH CUA per-app & system-input approval questions (projects onto the always-on-top desktop avatar). */
 
 const APPROVAL_CSS = `
-section[data-duet-cua-approval]{position:fixed;right:18px;bottom:18px;width:340px;max-width:calc(100vw - 36px);z-index:2147483605;box-sizing:border-box;padding:16px 18px;border-radius:16px;border:1.5px solid light-dark(#e6b85c,#b5822a);background:light-dark(#fffdf7,#1b2420);color:light-dark(#1d2e24,#eaf4ee);color-scheme:light dark;box-shadow:0 18px 48px rgba(0,0,0,.32);font:13.5px/1.55 system-ui,-apple-system,"PingFang SC",sans-serif;text-align:start}
+section[data-duet-cua-approval]{position:fixed;right:18px;top:16px;width:340px;max-width:calc(100vw - 36px);z-index:2147483605;box-sizing:border-box;padding:16px 18px;border-radius:16px;border:1.5px solid light-dark(#e6b85c,#b5822a);background:light-dark(#fffdf7,#1b2420);color:light-dark(#1d2e24,#eaf4ee);color-scheme:light dark;box-shadow:0 18px 48px rgba(0,0,0,.32);font:13.5px/1.55 system-ui,-apple-system,"PingFang SC",sans-serif;text-align:start}
 section[data-duet-cua-approval][hidden]{display:none}
 section[data-duet-cua-approval] h3{margin:0 0 8px;font-size:15px;font-weight:700;line-height:1.35}
 section[data-duet-cua-approval] p{margin:0 0 12px;font-size:12.5px;color:light-dark(#4a5e52,#aec2b6)}
@@ -153,9 +153,36 @@ export function mountCuaApprovalWatcher(ctx, {
     osNotification = null
   }
 
+  const positionPanel = () => {
+    if (!root?.isConnected) return
+    const vw = globalThis.innerWidth || 1280
+    const vh = globalThis.innerHeight || 720
+    const box = root.getBoundingClientRect()
+    const margin = 16
+    let top = margin
+    let right = 18
+    const hud = document.getElementById('dsh-duet-cua-hud')
+    if (hud && !hud.hidden) {
+      const hr = hud.getBoundingClientRect()
+      const left = vw - right - box.width
+      const overlaps = left < hr.right && left + box.width > hr.left && top < hr.bottom && top + box.height > hr.top
+      if (overlaps) {
+        if (hr.bottom + 10 + box.height <= vh - 96) {
+          top = Math.round(hr.bottom + 10)
+        } else if (hr.left - 12 - box.width >= margin) {
+          right = Math.round(vw - hr.left + 12)
+        }
+      }
+    }
+    root.style.bottom = 'auto'
+    root.style.top = `${Math.max(8, Math.min(top, Math.max(8, vh - box.height - 8)))}px`
+    root.style.right = `${Math.max(8, Math.min(right, Math.max(8, vw - box.width - 8)))}px`
+  }
+
   const clearPanel = () => {
     closeOsNotification()
     if (root) {
+      window.removeEventListener('resize', positionPanel)
       root.remove()
       root = null
     }
@@ -197,7 +224,7 @@ export function mountCuaApprovalWatcher(ctx, {
     const key = String(approval.pending.key || `${approval.pending.sessionId}:${approval.item.id}`)
     const copy = formatCuaApprovalPrompt(approval)
     const choices = buildCuaApprovalChoices(approval)
-    if (activeKey === key && root?.isConnected) return
+    if (activeKey === key && root?.isConnected) { positionPanel(); return }
 
     ensureStyle()
     root?.remove()
@@ -258,6 +285,8 @@ export function mountCuaApprovalWatcher(ctx, {
     section.append(heading, detail, actions, status)
     document.body.append(section)
     root = section
+    positionPanel()
+    window.addEventListener('resize', positionPanel)
     activeKey = key
     submittingKey = null
     maybeNotifyOs(key, copy)

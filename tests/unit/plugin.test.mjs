@@ -138,7 +138,7 @@ test('work-options reads DSH 0.3 modelController.catalog when sessionController.
   assert.deepEqual(res.body.models,{default:catalog.default,groups:catalog.groups})
 })
 
-function makeHarness({ forkError, modernWorkspaces = false, rows=[{ id: 'ws-selected', path: '/work/selected' }],options = {}, authRejection, sessionId = 's1', cancel, agentService, modelController, services = {}, legacyModelCatalog = true } = {}) {
+function makeHarness({ forkError, modernWorkspaces = false, rows=[{ id: 'ws-selected', path: '/work/selected' }], environments, options = {}, authRejection, sessionId = 's1', cancel, agentService, modelController, services = {}, legacyModelCatalog = true } = {}) {
   let handler
   const prompted = []
   const creations = [], workspacePaths = []
@@ -170,7 +170,7 @@ function makeHarness({ forkError, modernWorkspaces = false, rows=[{ id: 'ws-sele
       ...(modernWorkspaces ? { create: ({ path }) => { workspacePaths.push(path); return Promise.resolve({ workspace: { workspaceId: 'ws1' } }) } } : {}),
       archiveSession: () => Promise.resolve({ archivedSessionIds: ['s1'] }),
     },
-    workspaceRegistry: { archivedSessionIds: [], list: () => rows },
+    workspaceRegistry: { archivedSessionIds: [], list: () => rows, ...(environments ? { environments } : {}) },
     effect: callback => callback(),
     on: (event, listener) => {
       listeners.set(event, listener)
@@ -926,4 +926,44 @@ test('cua-readiness reports DSH version, CUA plugin, OS permission blockers and 
   assert.equal(r5.body.model_matches, true)
   assert.equal(r5.body.current_reasoning_effort, 'low')
   assert.equal(r5.body.current_reasoning_effort_is_default, true)
+})
+
+test('host resolves DSH 0.4.0-alpha.2 defaultEnvironmentId workspaces when WorkspaceEntity.path is removed', async t => {
+  const home = await workspaceHome(t)
+  const dedicatedDir = join(home, 'DSH-workspaces', 'dsh-duet')
+  const { mkdir } = await import('node:fs/promises')
+  await mkdir(dedicatedDir, { recursive: true })
+  const canonicalDedicated = await realpath(dedicatedDir)
+  const environments = {
+    mainDirectory: id => {
+      if (id === 'env-dedicated') return canonicalDedicated
+      if (id === 'env-work') return '/work/alpha04'
+      throw Error('unknown_env')
+    },
+    get: id => (id === 'env-fallback' ? { id, resources: [{ kind: 'dir', path: '/work/fallback04' }] } : undefined),
+  }
+  const rows = [
+    { id: 'ws-alpha', title: 'Alpha 0.4', defaultEnvironmentId: 'env-work' },
+    { id: 'ws-fallback', title: 'Fallback 0.4', defaultEnvironmentId: 'env-fallback' },
+    { id: 'ws-duet-existing', title: 'dsh-duet', defaultEnvironmentId: 'env-dedicated' },
+  ]
+  const h = makeHarness({ modernWorkspaces: true, rows, environments })
+  const headers = { host: 'localhost:3080', origin: 'http://localhost:3080', 'x-duplex-settings': '1', 'content-type': 'application/json' }
+
+  const options = await h.request('GET', '/duplex-control/api/voice/work-options')
+  assert.equal(options.status, 200)
+  assert.deepEqual(
+    options.body.workspaces.map(w => ({ id: w.id, path: w.path })),
+    [
+      { id: 'ws-alpha', path: '/work/alpha04' },
+      { id: 'ws-fallback', path: '/work/fallback04' },
+      { id: 'ws-duet-existing', path: canonicalDedicated },
+    ],
+  )
+
+  // Dedicated workspace endpoint must recognize the existing DSH 0.4 defaultEnvironmentId workspace without creating a duplicate.
+  const dedicated = await h.request('POST', '/duplex-control/api/voice/dedicated-workspace', {}, headers)
+  assert.equal(dedicated.status, 200)
+  assert.equal(dedicated.body.id, 'ws-duet-existing')
+  assert.equal(h.workspacePaths.length, 0)
 })

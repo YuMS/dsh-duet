@@ -1,6 +1,6 @@
 {
   "name": "dsh-duet",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "duet（二重奏）：你的 DSH 桌面 3D 语音伙伴——边听边说、随时插话，开口就能安排任务、盯进度，还能安静休眠、一声唤醒。",
   "keywords": [
     "dsh-plugin",
@@ -22,7 +22,7 @@
   "scripts": {
     "test": "node scripts/test.mjs",
     "check": "node scripts/check-package.mjs",
-    "test:browser": "node tests/browser/entry-loading.mjs && node tests/browser/settings.mjs && node tests/browser/tutorial.mjs && node tests/browser/feedback.mjs && node tests/browser/connection-hint.mjs && node tests/browser/update-notice.mjs && node tests/browser/voices.mjs && node tests/browser/controls-layout.mjs && node tests/browser/resilience.mjs && node tests/browser/page-binding.mjs && node tests/browser/stop-task.mjs && node tests/browser/desktop-settings.mjs && node tests/browser/desktop-identity.mjs && node tests/browser/audio-interruption.mjs && node tests/browser/agent-task-sidebar.mjs",
+    "test:browser": "node tests/browser/entry-loading.mjs && node tests/browser/settings.mjs && node tests/browser/tutorial.mjs && node tests/browser/feedback.mjs && node tests/browser/cua-hud.mjs && node tests/browser/connection-hint.mjs && node tests/browser/update-notice.mjs && node tests/browser/voices.mjs && node tests/browser/controls-layout.mjs && node tests/browser/resilience.mjs && node tests/browser/page-binding.mjs && node tests/browser/stop-task.mjs && node tests/browser/desktop-settings.mjs && node tests/browser/desktop-identity.mjs && node tests/browser/audio-interruption.mjs && node tests/browser/agent-task-sidebar.mjs",
     "test:work-mode": "node tests/browser/work-mode.mjs",
     "test:wake": "node tests/unit/interaction-sleep.test.mjs && node tests/unit/wake-capture.test.mjs && node tests/unit/wake-engine.test.mjs && node tests/unit/wake-preferences.test.mjs && node tests/browser/wake-settings.mjs && node tests/browser/wake-engine.mjs && node tests/browser/interaction-sleep.mjs",
     "test:agent-navigation": "node tests/browser/agent-tool-views.mjs && node tests/browser/work-mode.mjs && node tests/browser/agent-tasks.mjs",

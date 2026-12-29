@@ -1,5 +1,5 @@
 /** Desired voice mode and cloud-authoritative single-connection sleep standby. */
-export const PLUGIN_VERSION = '0.5.0'
+export const PLUGIN_VERSION = '0.5.1'
 export const IDLE_RELEASE_MS = 60_000
 export const INTERACTION_IDLE_MS = 180_000
 export const WAKE_REQUEST_TIMEOUT_MS = 15_000

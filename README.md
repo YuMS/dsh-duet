@@ -4,7 +4,7 @@
 
 **你的 DSH 桌面 3D 语音伙伴——边听边说、随时插话，开口就能安排任务、盯进度，还能安静休眠、一声唤醒。**
 
-[![Version](https://img.shields.io/badge/version-0.5.0-4c91c7?style=flat-square)](package.json)
+[![Version](https://img.shields.io/badge/version-0.5.1-4c91c7?style=flat-square)](package.json)
 [![DSH](https://img.shields.io/badge/DeepSeek%20Harness-Web%20%26%20Desktop-23845e?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
 [![Desktop Avatar](https://img.shields.io/badge/3D%20桌面浮窗-macOS%20Apple%20Silicon%20%7C%20Windows%20x64-185a89?style=flat-square)](docs/avatar.md)
 [![License](https://img.shields.io/badge/license-Apache--2.0-617287?style=flat-square)](LICENSE)

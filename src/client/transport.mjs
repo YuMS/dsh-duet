@@ -57,12 +57,12 @@ export async function startWakeTestCapture({ constraints, onPcm, globals = globa
 }
 
 const SETTINGS_DIALOG_CSS = `
-dialog[data-duet-settings-dialog]{padding:0;border:1px solid #2c3c32;border-radius:20px;background:#101614;color:#e5eee8;color-scheme:dark;width:min(1040px,calc(100vw - 48px));height:min(860px,calc(100vh - 56px));max-width:none;max-height:none;overflow:hidden;box-shadow:0 28px 80px rgba(0,0,0,.58),0 0 0 1px rgba(179,233,203,.06);font-family:Inter,"PingFang SC",system-ui,sans-serif}
+dialog[data-duet-settings-dialog]{padding:0;border:1px solid #2c3c32;border-radius:20px;background:#101614;color:#e5eee8;color-scheme:dark;width:min(1040px,calc(100vw - 48px));height:min(860px,calc(100vh - 56px));max-width:calc(100vw - 16px);max-height:calc(100vh - 16px);min-height:min(240px,calc(100vh - 16px));overflow:hidden;box-shadow:0 28px 80px rgba(0,0,0,.58),0 0 0 1px rgba(179,233,203,.06);font-family:Inter,"PingFang SC",system-ui,sans-serif}
 dialog[data-duet-settings-dialog][open]{display:flex;flex-direction:column;animation:duet-settings-in .16s ease-out}
 dialog[data-duet-settings-dialog]::backdrop{background:rgba(6,10,8,.62);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
 @keyframes duet-settings-in{from{opacity:0;transform:translateY(6px) scale(.99)}to{opacity:1;transform:none}}
 @media (prefers-reduced-motion:reduce){dialog[data-duet-settings-dialog][open]{animation:none}}
-[data-duet-settings-bar]{display:flex;align-items:center;justify-content:space-between;flex:0 0 auto;height:46px;padding:0 14px 0 18px;background:#131b17;border-bottom:1px solid #24332a;user-select:none}
+[data-duet-settings-bar]{position:relative;z-index:1;display:flex;align-items:center;justify-content:space-between;flex:0 0 auto;min-height:46px;padding:0 14px 0 18px;background:#131b17;border-bottom:1px solid #24332a;user-select:none}
 [data-duet-settings-brand]{display:flex;align-items:center;gap:8px;font-size:15px;font-weight:700;letter-spacing:-.5px;color:#e5eee8}
 [data-duet-settings-dot]{color:#ed9b35}
 [data-duet-settings-sub]{font-size:12px;font-weight:500;letter-spacing:0;color:#8fa497;padding-left:8px;border-left:1px solid #29392f}

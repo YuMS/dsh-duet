@@ -1,6 +1,6 @@
 /** Preflight readiness modal for CUA Direct mode: DSH version, CUA plugin, OS permissions, recommended model, and first-use voice broadcast choice. */
 import { readCuaPreferences, saveCuaPreferences } from '../shared/cua-preferences.mjs'
-import { identityFetch } from './identity.mjs?v=0.5.0'
+import { identityFetch } from './identity.mjs?v=0.5.1'
 
 const MODAL_STYLES = `
 dialog.dt-cua-modal{max-width:480px;width:calc(100vw - 40px);border:1px solid light-dark(#cbd7cf,#35483d);border-radius:18px;padding:24px;background:light-dark(#fff,#161e1a);color:light-dark(#1d3328,#e5eee8);font:14px/1.6 system-ui,-apple-system,"PingFang SC",sans-serif;box-shadow:0 18px 60px #0006;text-align:start}

@@ -1,29 +1,29 @@
-import { DuetState, PLUGIN_VERSION } from '../shared/state.mjs?v=0.5.0'
-import { DuetAudio, AUDIO_STOP_PROTOCOL } from './audio.mjs?v=0.5.0'
-import { HarnessRPCExecutor, rpcNavigationSession } from './rpc.mjs?v=0.5.0'
-import { composerAccess, observeComposer, focusedSession, openLocalSession } from './composer.mjs?v=0.5.0'
-import { startComposerBridge } from './composer-bridge.mjs?v=0.5.0'
-import { mountTutorial } from './tutorial.mjs?v=0.5.0'
+import { DuetState, PLUGIN_VERSION } from '../shared/state.mjs?v=0.5.1'
+import { DuetAudio, AUDIO_STOP_PROTOCOL } from './audio.mjs?v=0.5.1'
+import { HarnessRPCExecutor, rpcNavigationSession } from './rpc.mjs?v=0.5.1'
+import { composerAccess, observeComposer, focusedSession, openLocalSession } from './composer.mjs?v=0.5.1'
+import { startComposerBridge } from './composer-bridge.mjs?v=0.5.1'
+import { mountTutorial } from './tutorial.mjs?v=0.5.1'
 import { mountAvatarTasks } from './avatar-tasks.mjs'
-import { tutorialAdapter } from './tutorial-adapter.mjs?v=0.5.0'
-import { mountRating } from './feedback.mjs?v=0.5.0'
-import { createAudioUploadConsent } from './consent.mjs?v=0.5.0'
-import { bindDuetShortcuts } from './shortcuts.mjs?v=0.5.0'
-import { nativeInteractions } from './interactions.mjs?v=0.5.0'
-import { mountConnectionHint } from './connection-hint.mjs?v=0.5.0'
-import { mountControlsLayout } from './controls-layout.mjs?v=0.5.0'
-import { mountNotice } from './notice.mjs?v=0.5.0'
-import { browserSessionCatalog, sessionCreationPayload } from './workspaces.mjs?v=0.5.0'
+import { tutorialAdapter } from './tutorial-adapter.mjs?v=0.5.1'
+import { mountRating } from './feedback.mjs?v=0.5.1'
+import { createAudioUploadConsent } from './consent.mjs?v=0.5.1'
+import { bindDuetShortcuts } from './shortcuts.mjs?v=0.5.1'
+import { nativeInteractions } from './interactions.mjs?v=0.5.1'
+import { mountConnectionHint } from './connection-hint.mjs?v=0.5.1'
+import { mountControlsLayout } from './controls-layout.mjs?v=0.5.1'
+import { mountNotice } from './notice.mjs?v=0.5.1'
+import { browserSessionCatalog, sessionCreationPayload } from './workspaces.mjs?v=0.5.1'
 import { workModeOnboarding } from './work-mode.mjs'
 import { agentEntryNavigation } from './agent-entry.mjs'
 import { workModeIssue, noteTaskVisit } from '../shared/work-mode.mjs'
-import { voiceSocketUrl, bindSettingsLink } from './transport.mjs?v=0.5.0'
-import { identityFetch, identityVoiceProtocols } from './identity.mjs?v=0.5.0'
-import { sessionLabel } from '../shared/catalog.mjs?v=0.5.0'
-import { resultNotification } from '../shared/result-notification.mjs?v=0.5.0'
-import { HarnessSync } from './harness-sync.mjs?v=0.5.0'
-import { LocalSync } from './local-sync.mjs?v=0.5.0'
-import { diagnosticPayload, diagnosticFailure, browserOperatingSystem, dshHostKind } from '../shared/diagnostics.mjs?v=0.5.0'
+import { voiceSocketUrl, bindSettingsLink } from './transport.mjs?v=0.5.1'
+import { identityFetch, identityVoiceProtocols } from './identity.mjs?v=0.5.1'
+import { sessionLabel } from '../shared/catalog.mjs?v=0.5.1'
+import { resultNotification } from '../shared/result-notification.mjs?v=0.5.1'
+import { HarnessSync } from './harness-sync.mjs?v=0.5.1'
+import { LocalSync } from './local-sync.mjs?v=0.5.1'
+import { diagnosticPayload, diagnosticFailure, browserOperatingSystem, dshHostKind } from '../shared/diagnostics.mjs?v=0.5.1'
 import { mountAvatar } from './avatar.mjs'
 import { mountAvatarSurfaces } from './avatar-surfaces.mjs'
 import { audioUnlockPanel } from '../shared/avatar-ui.mjs'
@@ -32,9 +32,9 @@ import { WakeCapture } from './wake-capture.mjs'
 import { mountWakePromo, shouldShowWakePromo } from './wake-promo.mjs'
 import { readWakePreferences, subscribeWakePreferences, effectiveWakeKeyword } from '../shared/wake-preferences.mjs'
 import { readCuaPreferences, subscribeCuaPreferences } from '../shared/cua-preferences.mjs'
-import { mountCuaHud } from './cua-hud.mjs?v=0.5.0'
-import { runCuaPreflight } from './cua-preflight.mjs?v=0.5.0'
-import { mountCuaApprovalWatcher } from './cua-approval.mjs?v=0.5.0'
+import { mountCuaHud } from './cua-hud.mjs?v=0.5.1'
+import { runCuaPreflight } from './cua-preflight.mjs?v=0.5.1'
+import { mountCuaApprovalWatcher } from './cua-approval.mjs?v=0.5.1'
 
 export function mountDuet(ctx) {
   const pageId = crypto.randomUUID()
@@ -184,6 +184,8 @@ export function mountDuet(ctx) {
     if (dot) dot.hidden = !shouldShowWakePromo(wakePreferences)
   }
   const openSettings = (hash = '', { embedded = false } = {}) => {
+    connectionHint?.dismiss()
+    wakePromo?.hide()
     closeMenuSettings?.()
     closeMenuSettings = null
     const link = document.createElement('a')
@@ -244,6 +246,7 @@ export function mountDuet(ctx) {
   window.addEventListener('unhandledrejection', pageError)
   const notice = (text, { upgrade = false, ...details } = {}) => {
     connectionHint?.dismiss()
+    wakePromo?.hide()
     if (upgrade) { ratingPanel?.dispose(); ratingPanel = null }
     notices.show(text, { upgrade, ...details })
   }
@@ -879,7 +882,12 @@ export function mountDuet(ctx) {
               void audio.prepare().catch(() => {})
             }
             await (kind === 'mic' ? state.toggleMic() : kind === 'cua' ? state.toggleCua() : state.toggleSpeaker())
-            if(ticket && !disposed){ratingPanel?.dispose();ratingPanel=mountRating(controls,ticket,{origin})}
+            if(ticket && !disposed){
+              wakePromo?.hide()
+              connectionHint?.dismiss()
+              ratingPanel?.dispose()
+              ratingPanel=mountRating(controls,ticket,{origin})
+            }
           })()
         }
         audioConsent.cancel()
@@ -1055,6 +1063,7 @@ export function mountDuet(ctx) {
     onSync:()=>surfaces.sync(),
     onPendingChange:pending=>{
       cuaPendingApproval=pending
+      if (pending) { wakePromo?.hide(); connectionHint?.dismiss() }
       if (state.mode==='cua') {
         if (pending) {
           if (useAvatarCuaBubble()) avatar?.setCuaText?.(pending.bubble)
@@ -1067,7 +1076,7 @@ export function mountDuet(ctx) {
     },
   })
   wakePromo=mountWakePromo({anchor:()=>controls,onOpenSettings:()=>{syncWakeDot();openSettings('#wake-settings',{embedded:avatar?.presentation?.()?.native===true})},onDismiss:syncWakeDot})
-  if(!disposed&&controls&&!tutorial?.active&&shouldShowWakePromo(wakePreferences)){wakePromo.show();surfaces.sync()}
+  if(!disposed&&controls&&!tutorial?.active&&!notices.visible?.()&&shouldShowWakePromo(wakePreferences)){wakePromo.show();surfaces.sync()}
   const teachingObserver = new MutationObserver(mountTeaching)
   teachingObserver.observe(document.body, { subtree: true, childList: true })
   return () => {
